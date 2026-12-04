@@ -312,7 +312,7 @@ def _compute_cloud_metrics() -> Dict[str, Any]:
 @app.get("/api/medications")
 def api_get_medications():
     return {
-        "mode": "Supabase Cloud" if db.use_supabase else "Vercel Cloud Portal",
+        "mode": "Supabase Cloud" if db.cloud_enabled else "Vercel Cloud Portal",
         "medications": db.get_medications(active_only=True),
     }
 
