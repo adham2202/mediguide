@@ -15,6 +15,7 @@ Measurable Design Requirements Enforced Here:
 """
 
 import os
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -48,8 +49,19 @@ BUTTON_TRIGGER_TOKEN: str = "BUTTON_PRESSED"
 # 3. Camera & OCR Settings
 # ------------------------------------------------------------------------------
 CAMERA_INDEX: int = int(os.getenv("CAMERA_INDEX", "0"))
-CAPTURES_DIR: Path = BASE_DIR / "captures"
-CAPTURES_DIR.mkdir(exist_ok=True)
+
+
+def _writable_dir(preferred: Path, fallback_name: str) -> Path:
+    try:
+        preferred.mkdir(exist_ok=True)
+        return preferred
+    except OSError:
+        fb = Path(tempfile.gettempdir()) / fallback_name
+        fb.mkdir(exist_ok=True)
+        return fb
+
+
+CAPTURES_DIR: Path = _writable_dir(BASE_DIR / "captures", "mediguide_captures")
 
 # Measurable Requirement: Minimum 80% similarity score required to verify a match
 OCR_MATCH_THRESHOLD: float = float(os.getenv("OCR_MATCH_THRESHOLD", "80.0"))
@@ -82,8 +94,7 @@ CLASS_NO_RESPONSE: str = "No response recorded"
 # ------------------------------------------------------------------------------
 # 5. Arabic Voice Output Settings (Speech Engine & I2S / Speaker Output)
 # ------------------------------------------------------------------------------
-AUDIO_CACHE_DIR: Path = BASE_DIR / "audio_cache"
-AUDIO_CACHE_DIR.mkdir(exist_ok=True)
+AUDIO_CACHE_DIR: Path = _writable_dir(BASE_DIR / "audio_cache", "mediguide_audio_cache")
 
 ARABIC_TTS_VOICE: str = os.getenv("ARABIC_TTS_VOICE", "ar-EG-SalmaNeural")
 MAX_AUDIO_RESPONSE_SECONDS: float = 5.0

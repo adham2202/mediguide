@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from rapidfuzz import fuzz
 
@@ -455,3 +456,9 @@ def api_local_hardware_only():
             "run on the local MediGuide server (python web_server.py)."
         ),
     )
+
+
+# Serve the Caregiver Web App static files (index.html, style.css, app.js)
+WEB_APP_DIR = ROOT_DIR / "web_app"
+if WEB_APP_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(WEB_APP_DIR), html=True), name="web_app")
