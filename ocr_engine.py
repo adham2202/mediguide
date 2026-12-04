@@ -1,0 +1,452 @@
+"""
+================================================================================
+MediGuide - Phase 4: Camera Capture, OCR & Fuzzy Medication Matcher
+(ocr_engine.py)
+================================================================================
+Purpose:
+    1. Captures an image of the medication box from the laptop webcam when the
+       visually impaired user presses the physical push button.
+    2. Preprocesses the image using OpenCV (grayscale, CLAHE contrast
+       normalization, denoising) to maximize OCR accuracy under indoor lighting.
+    3. Extracts printed text from the box using Deep Learning OCR (EasyOCR).
+    4. Matches extracted text against caregiver-registered medications in the
+       Cloud Database using RapidFuzz multi-metric similarity scoring.
+
+AI & Safety Requirements Enforced:
+    - Zero Retraining Required: New medications added by the caregiver work
+      immediately because matching compares extracted text against dynamic
+      database records.
+    - Minimum Confidence Threshold >= 80.0%: If the highest similarity score is
+      below 80%, the system rejects the match and asks the user in Arabic to
+      try again rather than announcing an unverified medication.
+================================================================================
+"""
+
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+from rapidfuzz import fuzz
+
+import config
+
+try:
+    import easyocr
+
+    HAS_EASYOCR = True
+except ImportError:
+    HAS_EASYOCR = False
+
+
+class MedicationOCREngine:
+    """
+    Captures medication box images, extracts text via OCR, and matches against
+    registered database records with a strict >= 80% confidence threshold.
+    """
+
+    def __init__(
+        self,
+        match_threshold: float = config.OCR_MATCH_THRESHOLD,
+        camera_index: int = config.CAMERA_INDEX,
+        use_gpu: bool = False,
+    ) -> None:
+        self.match_threshold = match_threshold
+        self.camera_index = camera_index
+        self.use_gpu = use_gpu
+        self._reader: Optional[Any] = None
+        self._bilingual_reader: Optional[Any] = None
+        self._ocr_lock = threading.Lock()
+
+    def _get_ocr_reader(self) -> Optional[Any]:
+        """Thread-safely initializes English EasyOCR reader for fast box matching."""
+        if not HAS_EASYOCR:
+            return None
+        if self._reader is None:
+            self._reader = easyocr.Reader(["en"], gpu=self.use_gpu, verbose=False)
+        return self._reader
+
+    def _get_bilingual_reader(self) -> Optional[Any]:
+        """Thread-safely initializes Arabic + English EasyOCR reader for paper schedules."""
+        if not HAS_EASYOCR:
+            return None
+        if self._bilingual_reader is None:
+            self._bilingual_reader = easyocr.Reader(["ar", "en"], gpu=self.use_gpu, verbose=False)
+        return self._bilingual_reader
+
+    def warmup(self) -> None:
+        """Pre-loads EasyOCR English & Bilingual (Arabic+English) weights into RAM at startup."""
+        with self._ocr_lock:
+            dummy = np.full((64, 180), 255, dtype=np.uint8)
+            cv2.putText(dummy, "PANADOL", (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 10, 2)
+            reader = self._get_ocr_reader()
+            if reader is not None:
+                reader.readtext(dummy, detail=0)
+            bi_reader = self._get_bilingual_reader()
+            if bi_reader is not None:
+                bi_reader.readtext(dummy, detail=0)
+
+    # --------------------------------------------------------------------------
+    # 1. Camera Capture & OpenCV Preprocessing
+    # --------------------------------------------------------------------------
+    def capture_from_webcam(
+        self, save_filename: str = "latest_capture.png"
+    ) -> Tuple[Optional[Path], Optional[np.ndarray]]:
+        """
+        Captures a single frame from the laptop webcam (`CAMERA_INDEX`).
+        If no physical webcam is attached or accessible, generates a realistic
+        test medication box frame so the prototype pipeline can still be verified.
+        """
+        save_path = config.CAPTURES_DIR / save_filename
+        cap = cv2.VideoCapture(self.camera_index)
+        frame: Optional[np.ndarray] = None
+
+        if cap.isOpened():
+            # Warm up camera auto-exposure with a few frames
+            for _ in range(4):
+                ret, temp_frame = cap.read()
+                if ret and temp_frame is not None:
+                    frame = temp_frame
+            cap.release()
+
+        if frame is not None:
+            cv2.imwrite(str(save_path), frame)
+            return save_path, frame
+
+        return None, None
+
+    @staticmethod
+    def preprocess_image(image: np.ndarray) -> np.ndarray:
+        """
+        Applies OpenCV preprocessing to enhance text legibility on medication boxes:
+        1. Convert BGR to Grayscale
+        2. Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)
+        3. Gentle bilateral filter to remove sensor noise while keeping sharp edges
+        """
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+
+        # Resize oversized webcam frames (>960px wide) proportionally for fast <=5s CPU OCR
+        h, w = gray.shape[:2]
+        if w > 960:
+            scale = 960.0 / float(w)
+            gray = cv2.resize(gray, (960, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray)
+        denoised = cv2.bilateralFilter(enhanced, d=5, sigmaColor=40, sigmaSpace=40)
+        return denoised
+
+    @staticmethod
+    def generate_synthetic_box_image(
+        box_title: str,
+        subtitle: str = "Film-Coated Tablets",
+        filename: str = "synthetic_box.png",
+        noise_level: float = 4.0,
+    ) -> Path:
+        """
+        Generates a realistic synthetic medication box image with printed text,
+        border, dosage details, and slight camera noise for automated OCR benchmarking.
+        """
+        img = np.full((340, 640, 3), 248, dtype=np.uint8)
+        # Draw pharmaceutical box header strip & border
+        cv2.rectangle(img, (20, 20), (620, 320), (35, 85, 165), 4)
+        cv2.rectangle(img, (24, 24), (616, 85), (35, 85, 165), -1)
+
+        cv2.putText(
+            img,
+            "PHARMA CARE REGISTERED MEDICATION",
+            (45, 62),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+        # Main Medication Name
+        cv2.putText(
+            img,
+            box_title,
+            (45, 175),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.45,
+            (15, 25, 45),
+            3,
+            cv2.LINE_AA,
+        )
+
+        # Subtitle
+        cv2.putText(
+            img,
+            subtitle,
+            (48, 245),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.85,
+            (80, 90, 105),
+            2,
+            cv2.LINE_AA,
+        )
+
+        if noise_level > 0:
+            noise = np.random.normal(0, noise_level, img.shape).astype(np.int16)
+            img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+
+        out_path = config.CAPTURES_DIR / filename
+        cv2.imwrite(str(out_path), img)
+        return out_path
+
+    # --------------------------------------------------------------------------
+    # 2. OCR Text Extraction
+    # --------------------------------------------------------------------------
+    def extract_text_from_image(self, image_path: Path) -> Tuple[str, float]:
+        """
+        Runs OCR on `image_path` and returns `(extracted_text, elapsed_seconds)`.
+        """
+        t0 = time.perf_counter()
+        img = cv2.imread(str(image_path))
+        if img is None:
+            return "", 0.0
+
+        processed = self.preprocess_image(img)
+        with self._ocr_lock:
+            reader = self._get_ocr_reader()
+            if reader is not None:
+                results = reader.readtext(processed, detail=1)
+                tokens: List[str] = []
+                for _bbox, text, conf in results:
+                    if conf >= 0.20 and text.strip():
+                        tokens.append(text.strip())
+                extracted = " ".join(tokens)
+                return extracted, round(time.perf_counter() - t0, 3)
+
+        return "", round(time.perf_counter() - t0, 3)
+
+    # --------------------------------------------------------------------------
+    # 2B. Bilingual (English + Arabic) Paper / Prescription Schedule OCR
+    # --------------------------------------------------------------------------
+    @staticmethod
+    def _box_bounds(bbox: Any) -> Tuple[float, float, float, float]:
+        xs = [float(pt[0]) for pt in bbox]
+        ys = [float(pt[1]) for pt in bbox]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def extract_bilingual_lines_from_image(
+        self, image_path: Path
+    ) -> Tuple[List[str], float]:
+        """
+        Extracts horizontal text lines containing BOTH English and Arabic script
+        from a scanned paper / prescription / schedule image using spatial fusion:
+          1. Bilingual reader `['ar', 'en']` captures Arabic script & Arabic-Indic digits.
+          2. English reader `['en']` captures sharp Latin names, dosages & `HH:MM` colons,
+             filtering out any false Latin guesses overlapping Arabic bounding boxes.
+        """
+        t0 = time.perf_counter()
+        img = cv2.imread(str(image_path))
+        if img is None:
+            return [], 0.0
+
+        if len(img.shape) == 3:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = img.copy()
+
+        h, w = gray.shape[:2]
+        if w > 960:
+            scale = 960.0 / float(w)
+            gray = cv2.resize(gray, (960, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+        clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+        paper_img = clahe.apply(gray)
+
+        kept_items: List[Tuple[float, float, float, str, bool]] = []
+
+        with self._ocr_lock:
+            bi_reader = self._get_bilingual_reader()
+            if bi_reader is not None:
+                for bbox, text, conf in bi_reader.readtext(paper_img, detail=1):
+                    txt = (text or "").strip()
+                    if conf < 0.16 or not txt:
+                        continue
+                    b = self._box_bounds(bbox)
+                    xc = 0.5 * (b[0] + b[2])
+                    yc = 0.5 * (b[1] + b[3])
+                    bh = max(8.0, b[3] - b[1])
+                    is_ar = bool(re.search(r"[\u0600-\u06FF]", txt))
+                    kept_items.append((xc, yc, bh, txt, is_ar))
+
+        # Group tokens into top-to-bottom horizontal lines by vertical proximity
+        kept_items.sort(key=lambda item: item[1])
+        clusters: List[Dict[str, Any]] = []
+        for xc, yc, bh, txt, is_ar in kept_items:
+            placed = False
+            for cl in clusters:
+                tol = max(22.0, 0.65 * max(cl["avg_h"], bh))
+                if abs(yc - cl["avg_y"]) <= tol:
+                    cl["tokens"].append((xc, txt, is_ar))
+                    n = len(cl["tokens"])
+                    cl["avg_y"] = ((cl["avg_y"] * (n - 1)) + yc) / n
+                    cl["avg_h"] = ((cl["avg_h"] * (n - 1)) + bh) / n
+                    placed = True
+                    break
+            if not placed:
+                clusters.append({"avg_y": yc, "avg_h": bh, "tokens": [(xc, txt, is_ar)]})
+
+        lines: List[str] = []
+        for cl in clusters:
+            en_toks = [t for t in cl["tokens"] if not t[2]]
+            ar_toks = [t for t in cl["tokens"] if t[2]]
+            # English reads Left -> Right; separate Arabic boxes on same line read Right -> Left
+            en_toks.sort(key=lambda t: t[0])
+            ar_toks.sort(key=lambda t: t[0], reverse=True)
+            parts = [t[1] for t in en_toks] + [t[1] for t in ar_toks]
+            joined = " ".join(parts).strip()
+            if joined:
+                lines.append(joined)
+
+        return lines, round(time.perf_counter() - t0, 3)
+
+    def scan_prescription_paper(self, image_path: Path) -> Dict[str, Any]:
+        """
+        Extracts bilingual medication schedule entries (English Name, Arabic Name,
+        and 24h + English/Arabic Time) from a scanned paper or prescription photo.
+        """
+        from prescription_parser import parse_schedule_lines
+
+        raw_lines, ocr_sec = self.extract_bilingual_lines_from_image(image_path)
+        entries = parse_schedule_lines(raw_lines)
+        return {
+            "raw_lines": raw_lines,
+            "extracted_text": "\n".join(raw_lines),
+            "entries": entries,
+            "ocr_seconds": ocr_sec,
+        }
+
+    # --------------------------------------------------------------------------
+    # 3. Text Normalization & Fuzzy Medication Matching (No Retraining Required)
+    # --------------------------------------------------------------------------
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        """Lowercases and removes non-alphanumeric punctuation for robust matching."""
+        cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", text.lower())
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    def compute_similarity_score(
+        self, ocr_text: str, registered_name: str
+    ) -> float:
+        """
+        Computes a composite similarity score (0.0 to 100.0) between noisy OCR
+        output and a caregiver-registered medication name.
+
+        Why multi-metric scoring works well for medication boxes:
+        - Medication boxes contain extra words ("24 Tablets", "Oral Use") in
+          addition to the brand name ("Panadol Advance").
+        - We combine `token_set_ratio`, `partial_ratio`, and primary brand-word
+          similarity while penalizing matches where the primary brand word
+          does not match.
+        """
+        norm_ocr = self._normalize_text(ocr_text)
+        norm_reg = self._normalize_text(registered_name)
+
+        if not norm_ocr or not norm_reg:
+            return 0.0
+
+        # Primary brand token (first word of registered medication, e.g., "panadol")
+        reg_tokens = norm_reg.split()
+        ocr_tokens = norm_ocr.split()
+        primary_brand = reg_tokens[0]
+
+        # Best similarity of primary brand word against any OCR token
+        brand_token_score = max(
+            (fuzz.ratio(primary_brand, tok) for tok in ocr_tokens),
+            default=0.0,
+        )
+
+        # Overall fuzzy metrics
+        token_set = fuzz.token_set_ratio(norm_reg, norm_ocr)
+        partial = fuzz.partial_ratio(norm_reg, norm_ocr)
+
+        # Weighted score: 50% primary brand word + 30% token_set + 20% partial
+        composite = (
+            0.50 * brand_token_score
+            + 0.30 * token_set
+            + 0.20 * partial
+        )
+        return round(float(composite), 2)
+
+    def match_medication(
+        self,
+        ocr_text: str,
+        registered_medications: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Matches extracted OCR text against the caregiver's registered medications.
+
+        Enforces the Safety & Measurable Design Requirement:
+            - Only accepts a match if `best_score >= self.match_threshold` (80.0%).
+            - Otherwise returns `matched = False` so the user is asked to retry.
+        """
+        best_med: Optional[Dict[str, Any]] = None
+        best_score: float = 0.0
+        all_scores: List[Dict[str, Any]] = []
+
+        for med in registered_medications:
+            score = self.compute_similarity_score(ocr_text, med["name"])
+            all_scores.append(
+                {
+                    "id": med.get("id"),
+                    "name": med["name"],
+                    "score": score,
+                }
+            )
+            if score > best_score:
+                best_score = score
+                best_med = med
+
+        is_verified = (best_med is not None) and (best_score >= self.match_threshold)
+
+        return {
+            "matched": is_verified,
+            "confidence": round(best_score, 2),
+            "threshold": self.match_threshold,
+            "extracted_text": ocr_text,
+            "medication": best_med if is_verified else None,
+            "closest_candidate": best_med["name"] if best_med else None,
+            "all_scores": sorted(all_scores, key=lambda x: x["score"], reverse=True),
+        }
+
+    def recognize_from_image(
+        self,
+        image_path: Path,
+        registered_medications: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Full pipeline: Image -> Preprocess -> OCR -> Fuzzy Match (>=80%)."""
+        t_start = time.perf_counter()
+        ocr_text, ocr_seconds = self.extract_text_from_image(image_path)
+        match_result = self.match_medication(ocr_text, registered_medications)
+        match_result["image_path"] = str(image_path)
+        match_result["ocr_seconds"] = ocr_seconds
+        match_result["total_pipeline_seconds"] = round(
+            time.perf_counter() - t_start, 3
+        )
+        return match_result
+
+
+if __name__ == "__main__":
+    from database import CloudDatabaseManager
+
+    db = CloudDatabaseManager()
+    meds = db.get_medications()
+    engine = MedicationOCREngine()
+
+    test_img = engine.generate_synthetic_box_image(
+        "Panadol Advance 500mg", "24 Film-Coated Tablets", "demo_panadol.png"
+    )
+    res = engine.recognize_from_image(test_img, meds)
+    print("[OCR Demo] Extracted Text:", res["extracted_text"])
+    print("[OCR Demo] Matched:", res["matched"], "| Confidence:", res["confidence"], "%")

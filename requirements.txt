@@ -1,0 +1,8 @@
+# MediGuide - Lightweight Cloud Dependencies (Vercel Serverless API)
+# For full local laptop camera, EasyOCR, and Pico W hardware support, run:
+#   pip install -r requirements-local.txt
+fastapi>=0.110.0
+rapidfuzz>=3.6.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+python-multipart>=0.0.9

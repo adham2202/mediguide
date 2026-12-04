@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MediGuide – Caregiver Portal &amp; Live OCR Verifier</title>
+    <link rel="stylesheet" href="style.css?v=9" />
+</head>
+<body>
+    <!-- Top Header -->
+    <header class="app-header">
+        <div class="header-container">
+            <div class="brand">
+                <span class="brand-badge">STEM CAPSTONE</span>
+                <h1>MediGuide Caregiver Portal</h1>
+                <p>AI-Powered Arabic Medication Assistant for Visually Impaired Users</p>
+            </div>
+            <div class="status-pill" id="cloudStatusPill">
+                <span class="dot"></span>
+                <span id="cloudStatusText">Cloud DB Connected</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Strict Safety Banner -->
+    <section class="safety-banner">
+        <strong>Medical Safety Guardrail:</strong>
+        MediGuide only announces caregiver-registered medication names and scheduled times.
+        Response logs track interaction timing only (<em>On-time</em>, <em>Late</em>, <em>No response</em>) and
+        <strong>never assume actual medication ingestion</strong>.
+    </section>
+
+    <!-- Live Automatic Medication Time Reminder Banner -->
+    <section id="liveReminderBanner" class="reminder-banner" style="display: none;" role="alert" aria-live="assertive">
+        <div class="reminder-banner-header">
+            <div class="reminder-title-wrap">
+                <span class="reminder-pulse-dot"></span>
+                <strong id="reminderHeadline">⏰ Medication Time Reminder!</strong>
+                <span id="reminderTimeBadge" class="badge badge-ontime"></span>
+            </div>
+            <div class="reminder-actions">
+                <button type="button" class="btn-primary btn-inline" id="reminderScanNowBtn">
+                    📷 Scan Medicine Box Now
+                </button>
+                <button type="button" class="btn-secondary" id="dismissReminderBtn">
+                    Dismiss
+                </button>
+            </div>
+        </div>
+        <div id="reminderSpokenBox" class="arabic-quote reminder-quote"></div>
+    </section>
+
+    <!-- Main Content Grid -->
+    <main class="main-grid">
+        <!-- Card 1: Register New Medication (Scan Paper OR Manual Entry) -->
+        <section class="card">
+            <h2>1. Register Medication Schedule</h2>
+            <p class="card-subtitle">
+                Scan a written/printed paper or prescription to capture the medication name and
+                time automatically in <strong>English &amp; Arabic</strong>, or edit below.
+            </p>
+
+            <!-- Automatic Paper / Prescription Scanner -->
+            <div class="paper-scan-box">
+                <div class="paper-scan-title">📄 Scan Paper / Prescription (Auto-Captures English &amp; Arabic)</div>
+                <p class="paper-scan-hint">
+                    Hold a paper/schedule in front of the laptop camera or upload a photo (e.g.
+                    <code>Panadol Advance 500mg - بانادول أدفانس - 08:30 PM</code>).
+                </p>
+
+                <button type="button" class="btn-primary" id="scanPaperCameraBtn">
+                    📷 Scan Paper with Laptop Camera
+                </button>
+
+                <div class="paper-upload-row">
+                    <input type="file" id="paperImageInput" accept="image/*" />
+                    <button type="button" class="btn-secondary" id="scanPaperUploadBtn">
+                        🖼️ Scan Uploaded Paper
+                    </button>
+                </div>
+
+                <label class="paper-autosave-toggle">
+                    <input type="checkbox" id="paperAutoSaveCheckbox" checked />
+                    <span>Auto-save captured medicine &amp; time directly to database</span>
+                </label>
+
+                <div id="paperScanFeedback" class="feedback-msg"></div>
+
+                <div id="paperScanResultBox" class="paper-scan-result" style="display: none;">
+                    <img id="paperScanPreviewImg" class="paper-preview-img" src="" alt="Scanned Schedule Paper" />
+                    <div id="paperScanEntriesList" class="paper-entries-list"></div>
+                    <div class="paper-raw-line">
+                        <small><strong>Raw OCR Text:</strong> <code id="paperRawText"></code></small>
+                    </div>
+                </div>
+            </div>
+
+            <div class="or-divider"><span>or enter / review manually</span></div>
+
+            <form id="medicationForm">
+                <div class="form-group">
+                    <label for="medName">Medication Box Name (English / Printed Text for OCR) *</label>
+                    <input
+                        type="text"
+                        id="medName"
+                        placeholder="e.g., Panadol Advance 500mg"
+                        required
+                    />
+                    <small>New medications work immediately with OCR without retraining.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="medArabicName">Arabic Spoken Name (الاسم بالعربية للنطق الصوتي) *</label>
+                    <input
+                        type="text"
+                        id="medArabicName"
+                        dir="rtl"
+                        placeholder="مثال: بانادول أدفانس"
+                        required
+                    />
+                </div>
+
+                <div class="form-group">
+                    <label for="medTime">Scheduled Time (24-Hour Format) *</label>
+                    <input
+                        type="time"
+                        id="medTime"
+                        required
+                    />
+                </div>
+
+                <div class="form-group">
+                    <label for="medNotes">Caregiver Notes (Optional)</label>
+                    <input
+                        type="text"
+                        id="medNotes"
+                        placeholder="e.g., Morning schedule"
+                    />
+                </div>
+
+                <button type="submit" class="btn-primary" id="saveBtn">
+                    Save Medication to Cloud Database
+                </button>
+                <div id="formFeedback" class="feedback-msg"></div>
+            </form>
+        </section>
+
+        <!-- Card 2: Registered Medications List -->
+        <section class="card">
+            <div class="card-header-row">
+                <h2>2. Registered Medications</h2>
+                <button class="btn-secondary" id="refreshMedsBtn">Refresh</button>
+            </div>
+            <p class="card-subtitle">
+                Active schedules checked by Python (±1 min reminder accuracy &amp; ≥80% OCR matching).
+            </p>
+            <div class="table-wrapper">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Box Name (OCR)</th>
+                            <th>Arabic Voice Name</th>
+                            <th>Scheduled Time</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="medicationsTableBody">
+                        <tr>
+                            <td colspan="4" class="empty-row">Loading registered medications...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Voice Announcement Languages -->
+        <section class="card full-width">
+            <div class="card-header-row">
+                <div>
+                    <h2>Voice Announcement Languages</h2>
+                    <p class="card-subtitle">
+                        Tick the languages MediGuide should speak. They are spoken in the order you tick them.
+                        Arabic uses the Arabic spoken name; other languages use the printed box name.
+                    </p>
+                </div>
+                <button type="button" class="btn-primary btn-inline" id="saveLangBtn">Save Languages</button>
+            </div>
+            <div id="langCheckboxList" class="lang-grid">Loading languages...</div>
+            <div class="lang-order">
+                <strong>Speaking order:</strong> <span id="langOrderText">—</span>
+            </div>
+            <div id="langFeedback" class="feedback-msg"></div>
+        </section>
+
+        <!-- Card 3: Live OCR & Camera Recognition Verification Panel -->
+        <section class="card full-width">
+            <div class="card-header-row">
+                <div>
+                    <h2>3. Live OCR &amp; Camera Recognition Verifier (Simulates Push Button Scan)</h2>
+                    <p class="card-subtitle">
+                        Test and prove how EasyOCR + RapidFuzz matches a medication box against your
+                        registered medications above (Target Confidence: <strong>≥ 80.0%</strong>) and plays
+                        the Arabic voice announcement.
+                    </p>
+                </div>
+            </div>
+
+            <div class="ocr-controls-grid">
+                <!-- Option A: Capture from Laptop Webcam -->
+                <div class="ocr-action-box">
+                    <h3>Option A: Laptop Camera Capture (Button or Keyboard Shortcut)</h3>
+                    <p>Hold your medication box in front of the laptop camera and press your trigger key or click below:</p>
+
+                    <div class="keybind-bar">
+                        <div>
+                            <strong>Active Trigger Key:</strong>
+                            <span id="currentKeyBadge" class="key-badge">Space</span>
+                        </div>
+                        <div class="keybind-actions">
+                            <button type="button" class="btn-secondary" id="changeKeyBtn">
+                                Choose Any Key...
+                            </button>
+                            <button type="button" class="btn-secondary" id="anyKeyModeBtn">
+                                Use "Any Key" Mode
+                            </button>
+                        </div>
+                    </div>
+
+                    <button type="button" class="btn-primary" id="scanCameraBtn">
+                        Capture from Laptop Camera &amp; Run OCR (or Press Space)
+                    </button>
+                </div>
+
+                <!-- Option B: Upload Any Real Photo of a Medication Box -->
+                <div class="ocr-action-box">
+                    <h3>Option B: Upload a Medication Box Photo</h3>
+                    <p>Upload any photo of a medication box from your laptop or phone to inspect the exact OCR text extraction and match score:</p>
+                    <div class="upload-row">
+                        <input type="file" id="boxImageInput" accept="image/*" />
+                        <button type="button" class="btn-primary" id="scanUploadBtn">
+                            Run OCR on Uploaded Photo
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Live OCR Inspection Output -->
+            <div id="ocrResultContainer" class="ocr-result-panel" style="display: none;">
+                <div class="ocr-result-grid">
+                    <div class="ocr-image-col">
+                        <h4>Captured / Scanned Box Image</h4>
+                        <img id="ocrScannedImg" src="" alt="Scanned Medication Box" />
+                    </div>
+                    <div class="ocr-details-col">
+                        <div id="ocrStatusBadge" class="ocr-status-banner"></div>
+                        <div class="ocr-kv-list">
+                            <div><strong>Raw Text Extracted by EasyOCR:</strong> <code id="ocrExtractedText"></code></div>
+                            <div><strong>Best Match Confidence Score:</strong> <span id="ocrConfidenceScore"></span> (Required Threshold: <code>≥ 80.0%</code>)</div>
+                            <div><strong>Matched Registered Medication:</strong> <span id="ocrMatchedMed"></span></div>
+                            <div><strong>Voice Announcement(s) Spoken:</strong> <div id="ocrArabicVoice" class="arabic-quote"></div></div>
+                            <div><strong>Processing Time:</strong> <span id="ocrTimingInfo"></span></div>
+                            <div><strong>Scores Against All Your Registered Medications:</strong>
+                                <ul id="ocrAllScoresList" class="scores-list"></ul>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Card 4: User Response Classification Logs -->
+        <section class="card full-width">
+            <div class="card-header-row">
+                <div>
+                    <h2>4. User Interaction &amp; Response Classification Logs</h2>
+                    <p class="card-subtitle">
+                        Classifies user responses into:
+                        <span class="badge badge-ontime">On-time response</span>
+                        <span class="badge badge-late">Late response</span>
+                        <span class="badge badge-none">No response recorded</span>
+                    </p>
+                </div>
+                <button class="btn-secondary" id="refreshLogsBtn">Refresh Logs</button>
+            </div>
+            <div class="table-wrapper">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Medication</th>
+                            <th>Scheduled</th>
+                            <th>Responded At</th>
+                            <th>Delay (min)</th>
+                            <th>OCR Score</th>
+                            <th>AI Response Classification</th>
+                        </tr>
+                    </thead>
+                    <tbody id="logsTableBody">
+                        <tr>
+                            <td colspan="6" class="empty-row">Loading response logs...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Card 5: Engineering & AI Performance Metrics Dashboard -->
+        <section class="card full-width">
+            <div class="card-header-row">
+                <div>
+                    <h2>5. System &amp; AI Performance Metrics</h2>
+                    <p class="card-subtitle">
+                        Live measurements of <strong>Time Response</strong> (<code>Start: HH:MM:SS to HH:MM:SS</code>),
+                        <strong>System Accuracy</strong>, <strong>AI Accuracy</strong>, <strong>AI Precision</strong>,
+                        <strong>Specificity</strong>, and <strong>Reminder Drift</strong>.
+                    </p>
+                </div>
+                <div class="metrics-actions">
+                    <button type="button" class="btn-secondary" id="resetTelemetryBtn" title="Clear previous scan timing rows for a clean measurement run">
+                        Reset Timings
+                    </button>
+                    <button type="button" class="btn-secondary" id="refreshMetricsBtn">Refresh Metrics</button>
+                    <button type="button" class="btn-primary btn-inline" id="runBenchmarkBtn">Run Live AI Benchmark</button>
+                </div>
+            </div>
+
+            <div class="metrics-grid" id="metricsGrid">
+                <div class="metric-card metric-latency">
+                    <span class="metric-tag">1. Latency</span>
+                    <div class="metric-title">Time Response</div>
+                    <div class="metric-value" id="m1Value">—</div>
+                    <div class="metric-sub" id="m1Sub">Start: --:--:-- to --:--:-- (Target: ≤ 5.0s)</div>
+                </div>
+
+                <div class="metric-card metric-sys-acc">
+                    <span class="metric-tag">2. System</span>
+                    <div class="metric-title">System Accuracy</div>
+                    <div class="metric-value" id="m2Value">—</div>
+                    <div class="metric-sub" id="m2Sub">OCR + RapidFuzz verification (Target ≥ 80.0%)</div>
+                </div>
+
+                <div class="metric-card metric-ai-acc">
+                    <span class="metric-tag">3. AI Model</span>
+                    <div class="metric-title">AI Accuracy</div>
+                    <div class="metric-value" id="m3Value">—</div>
+                    <div class="metric-sub" id="m3Sub">Random Forest classifier accuracy (Target ≥ 80.0%)</div>
+                </div>
+
+                <div class="metric-card metric-precision">
+                    <span class="metric-tag">4. Precision</span>
+                    <div class="metric-title">AI Precision</div>
+                    <div class="metric-value" id="m4Value">—</div>
+                    <div class="metric-sub" id="m4Sub">Zero false-positive medication verification</div>
+                </div>
+
+                <div class="metric-card metric-specificity">
+                    <span class="metric-tag">5. Safety Guardrail</span>
+                    <div class="metric-title">Specificity</div>
+                    <div class="metric-value" id="m5Value">—</div>
+                    <div class="metric-sub" id="m5Sub">TN / (TN + FP): Rejects unregistered/unclear boxes (&lt; 80%)</div>
+                </div>
+
+                <div class="metric-card metric-drift">
+                    <span class="metric-tag">6. Schedule Timing</span>
+                    <div class="metric-title">Reminder Drift</div>
+                    <div class="metric-value" id="m6Value">—</div>
+                    <div class="metric-sub" id="m6Sub">Scheduled vs Triggered drift (Target: ≤ ±1.0 min)</div>
+                </div>
+            </div>
+
+            <div id="metricsBreakdown" class="metrics-breakdown"></div>
+
+            <div class="timing-log-section">
+                <h3 class="timing-log-heading">Measured Time Response Log (<code>Start: HH:MM:SS to HH:MM:SS</code>)</h3>
+                <div class="table-wrapper">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Trigger Source</th>
+                                <th>Time Window (Start → End)</th>
+                                <th>Elapsed (s)</th>
+                                <th>Stage Breakdown</th>
+                                <th>OCR Result</th>
+                            </tr>
+                        </thead>
+                        <tbody id="telemetryTableBody">
+                            <tr>
+                                <td colspan="6" class="empty-row">No scan timings recorded yet. Press the Pico W button or scan a box above.</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Edit Medication Modal -->
+    <div id="editMedModal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+        <div class="modal-card">
+            <div class="card-header-row">
+                <h2 id="editModalTitle">✏️ Edit Registered Medication</h2>
+                <button type="button" class="btn-secondary" id="closeEditModalBtn">✕</button>
+            </div>
+            <form id="editMedicationForm">
+                <input type="hidden" id="editMedId" />
+                <div class="form-group">
+                    <label for="editMedName">Medication Box Name (English) *</label>
+                    <input type="text" id="editMedName" required />
+                </div>
+                <div class="form-group">
+                    <label for="editMedArabicName">Arabic Spoken Name (الاسم بالعربية) *</label>
+                    <input type="text" id="editMedArabicName" dir="rtl" required />
+                </div>
+                <div class="form-group">
+                    <label for="editMedTime">Scheduled Time (24-Hour HH:MM) *</label>
+                    <input type="time" id="editMedTime" required />
+                </div>
+                <div class="form-group">
+                    <label for="editMedNotes">Caregiver Notes (Optional)</label>
+                    <input type="text" id="editMedNotes" />
+                </div>
+                <div id="editFormFeedback" class="feedback-msg"></div>
+                <div class="modal-actions">
+                    <button type="button" class="btn-secondary" id="cancelEditBtn">Cancel</button>
+                    <button type="submit" class="btn-primary btn-inline" id="saveEditBtn">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <footer class="app-footer">
+        <p>MediGuide – Grade 12 STEM Capstone Project | Built for Accessibility &amp; Patient Safety</p>
+    </footer>
+
+    <script src="app.js?v=10"></script>
+</body>
+</html>

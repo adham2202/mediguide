@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/", "destination": "/web_app/index.html" },
+    { "source": "/style.css", "destination": "/web_app/style.css" },
+    { "source": "/app.js", "destination": "/web_app/app.js" }
+  ]
+}

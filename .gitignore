@@ -1,0 +1,22 @@
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+venv/
+.venv/
+
+# Secrets & local runtime data
+.env
+pico/secrets.py
+pico/*.uf2
+*.db
+*.sqlite3
+audio_cache/
+captures/
+voice_settings.json
+
+# Vercel / OS / IDE
+.vercel/
+.DS_Store
+Thumbs.db

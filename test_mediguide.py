@@ -1,0 +1,182 @@
+"""
+================================================================================
+MediGuide - Phase 7: Automated Verification & Measurable Requirements Test Suite
+(test_mediguide.py)
+================================================================================
+Verifies all Engineering, AI, Safety, and Measurable Design Requirements:
+    1. Cloud Database CRUD & Response Classification Constraints
+    2. Zero-Retraining New Medication Registration & OCR Accuracy >= 80%
+    3. Audio Response Time <= 5.0 seconds
+    4. Reminder Trigger Accuracy within +-1.0 minute of scheduled time
+    5. Strict Safety Guardrails (No unverified announcements, no medical advice,
+       never assuming medication ingestion)
+================================================================================
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+import config
+from database import CloudDatabaseManager
+from main import MediGuideController
+from ocr_engine import MedicationOCREngine
+from scheduler import MedicationScheduler
+from serial_handler import PicoSerialHandler
+from speech_engine import ArabicSpeechEngine
+
+
+def test_database_and_safety_constraints(tmp_path: Path) -> None:
+    """Verifies Phase 1 Cloud Database CRUD and response classification safety rules."""
+    test_db_file = tmp_path / "test_cloud.db"
+    db = CloudDatabaseManager(supabase_url="", supabase_key="", local_db_path=test_db_file)
+
+    meds = db.get_medications()
+    assert len(meds) == 0, "Database must start empty with no pre-created data"
+
+    # Caregiver adds a brand-new medication
+    added = db.add_medication(
+        name="Panadol Extra",
+        arabic_name="بانادول إكسترا",
+        scheduled_time="10:30",
+    )
+    assert added["id"] is not None
+    assert added["scheduled_time"] == "10:30"
+
+    # Log all 3 valid response classifications
+    for label in [config.CLASS_ON_TIME, config.CLASS_LATE, config.CLASS_NO_RESPONSE]:
+        rec = db.log_response(
+            medication_id=added["id"],
+            medication_name=added["name"],
+            scheduled_time="10:30",
+            classification=label,
+            delay_minutes=2.5 if label != config.CLASS_NO_RESPONSE else None,
+            ocr_confidence=94.0,
+        )
+        assert rec["classification"] == label
+
+    logs = db.get_response_logs()
+    assert len(logs) == 3
+
+
+def test_arabic_speech_response_under_5_seconds(tmp_path: Path) -> None:
+    """
+    Verifies Measurable Requirement:
+        - Clear Arabic speech output generated in <= 5.0 seconds.
+    """
+    speech = ArabicSpeechEngine(cache_dir=tmp_path / "tts_cache", enable_audio_playback=False)
+    msg = speech.build_recognized_message("بانادول أدفانس", "14:30")
+    assert "بانادول أدفانس" in msg
+    assert "الثانية والنصف مساءً" in msg
+
+    result = speech.speak_arabic(msg)
+    assert result["generation_seconds"] <= config.MAX_AUDIO_RESPONSE_SECONDS
+    assert Path(str(result["audio_path"])).exists()
+
+
+def test_ocr_accuracy_above_80_percent_and_zero_retraining() -> None:
+    """
+    Verifies Measurable & AI Requirements:
+        - Medication recognition accuracy >= 80% across registered boxes.
+        - New medications work without retraining the OCR model.
+        - Uncertain/unregistered boxes (< 80%) are safely rejected.
+    """
+    ocr = MedicationOCREngine()
+    registered = [
+        {"id": 1, "name": "Panadol Advance", "arabic_name": "بانادول أدفانس", "scheduled_time": "09:00"},
+        {"id": 2, "name": "Augmentin 1g", "arabic_name": "أوجمنتين ١ جرام", "scheduled_time": "14:30"},
+        {"id": 3, "name": "Concor 5mg", "arabic_name": "كونكور ٥ مجم", "scheduled_time": "20:00"},
+        {"id": 4, "name": "Glucophage 500mg", "arabic_name": "جلوكوفاج ٥٠٠ مجم", "scheduled_time": "21:30"},
+        # Brand new medication added dynamically without retraining
+        {"id": 5, "name": "Nexium 40mg", "arabic_name": "نيكسيوم ٤٠ مجم", "scheduled_time": "08:00"},
+    ]
+
+    correct_matches = 0
+    for idx, med in enumerate(registered):
+        img_path = ocr.generate_synthetic_box_image(
+            box_title=med["name"],
+            subtitle="28 Film-Coated Tablets",
+            filename=f"test_box_{idx}.png",
+        )
+        res = ocr.recognize_from_image(img_path, registered)
+        if res["matched"] and res["medication"]["id"] == med["id"] and res["confidence"] >= 80.0:
+            correct_matches += 1
+
+    accuracy = (correct_matches / len(registered)) * 100.0
+    assert accuracy >= 80.0, f"Expected OCR accuracy >= 80%, got {accuracy}%"
+
+    # Safety Check: Unregistered medication box MUST be rejected (< 80%)
+    unknown_img = ocr.generate_synthetic_box_image(
+        box_title="RandomVitamin Z",
+        subtitle="Herbal Supplement",
+        filename="test_unknown.png",
+    )
+    unknown_res = ocr.recognize_from_image(unknown_img, registered)
+    assert unknown_res["matched"] is False, "Safety rule violated: Unregistered medication must not match!"
+
+
+def test_scheduler_within_1_minute_and_ml_classifier() -> None:
+    """
+    Verifies Measurable & AI Requirements:
+        - Reminder accuracy within +-1.0 minute of scheduled time.
+        - ML Response Classifier accurately classifies On-time, Late, and No response.
+    """
+    sched = MedicationScheduler(tolerance_minutes=1.0)
+    meds = [{"id": 10, "name": "Panadol", "arabic_name": "بانادول", "scheduled_time": "14:30", "active": True}]
+
+    # 14:30:45 is +0.75 min (within +-1.0 min) -> MUST trigger
+    t_inside = datetime(2026, 11, 23, 14, 30, 45)
+    due = sched.check_due_medications(meds, current_dt=t_inside)
+    assert len(due) == 1
+
+    # 14:33:00 is +3.0 min (outside +-1.0 min) -> MUST NOT trigger
+    sched_2 = MedicationScheduler(tolerance_minutes=1.0)
+    t_outside = datetime(2026, 11, 23, 14, 33, 0)
+    due_outside = sched_2.check_due_medications(meds, current_dt=t_outside)
+    assert len(due_outside) == 0
+
+    # ML Response Classifications
+    c_ontime = sched.classifier.classify_interaction(delay_minutes=4.0, user_responded=True)
+    assert c_ontime["classification"] == config.CLASS_ON_TIME
+
+    c_late = sched.classifier.classify_interaction(delay_minutes=45.0, user_responded=True)
+    assert c_late["classification"] == config.CLASS_LATE
+
+    c_none = sched.classifier.classify_interaction(delay_minutes=None, user_responded=False)
+    assert c_none["classification"] == config.CLASS_NO_RESPONSE
+
+
+def test_pico_serial_button_signal() -> None:
+    """Verifies Phase 5 Pico W USB Serial trigger queue."""
+    handler = PicoSerialHandler()
+    triggered = []
+    handler.on_button_pressed = lambda: triggered.append(True)
+    handler.simulate_button_press()
+    assert handler.poll_button_event() is True
+    assert len(triggered) == 1
+
+
+def test_bilingual_paper_schedule_parser() -> None:
+    """Verifies scanning English, Arabic, and mixed-language paper schedules."""
+    from prescription_parser import parse_schedule_lines
+
+    entries = parse_schedule_lines(
+        [
+            "Panadol Advance 5OOmg - بانادول أدفانس - 08:30 PM",
+            "أوجمنتين ١ جم الساعة ٠٩:١٥ مساءً بعد الأكل",
+            "Concor 5mg 07:45 AM",
+        ]
+    )
+    assert len(entries) == 3
+    assert entries[0]["name"] == "Panadol Advance 500mg"
+    assert entries[0]["arabic_name"] == "بانادول أدفانس"
+    assert entries[0]["scheduled_time"] == "20:30"
+    assert entries[0]["time_en"] == "8:30 PM"
+    assert "مساءً" in entries[0]["time_ar"]
+
+    assert entries[1]["name"] == "Augmentin 1g"
+    assert entries[1]["scheduled_time"] == "21:15"
+    assert "بعد الأكل" in entries[1]["notes"]
+
+    assert entries[2]["name"] == "Concor 5mg"
+    assert entries[2]["arabic_name"] == "كونكور 5 مجم"
+    assert entries[2]["scheduled_time"] == "07:45"
