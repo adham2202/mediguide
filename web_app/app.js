@@ -4,10 +4,39 @@
  * ============================================================================
  */
 
-const API_BASE =
+const LOCAL_ENGINE_API = "http://127.0.0.1:8000/api";
+let API_BASE =
     window.location.protocol === "file:"
-        ? "http://127.0.0.1:8000/api"
+        ? LOCAL_ENGINE_API
         : "/api";
+
+/**
+ * Automatically bridges the Vercel Cloud UI directly to the local Python EasyOCR
+ * + Raspberry Pi Pico W server (`http://127.0.0.1:8000/api`) whenever `web_server.py`
+ * is running on the same laptop!
+ */
+async function probeLocalHardwareEngine() {
+    if (API_BASE === LOCAL_ENGINE_API || window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+        return;
+    }
+    try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1100);
+        const resp = await fetch(`${LOCAL_ENGINE_API}/pico-status`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (resp.ok) {
+            API_BASE = LOCAL_ENGINE_API;
+            loadMedications();
+            loadResponseLogs();
+            loadProjectMetrics();
+            loadLanguages();
+            pollPicoHardwareStatus();
+        }
+    } catch (_) {
+        // Pure cloud device without local Python server running — continue using Vercel /api
+    }
+}
+probeLocalHardwareEngine();
 
 const medicationForm = document.getElementById("medicationForm");
 const medicationsTableBody = document.getElementById("medicationsTableBody");
@@ -363,12 +392,49 @@ function loadBrowserOcrScript() {
     return tesseractPromise;
 }
 
-async function runBrowserOcrOnDataUrl(dataUrl) {
+function preprocessCanvasForBoxOcr(srcCanvas) {
+    const out = document.createElement("canvas");
+    out.width = srcCanvas.width;
+    out.height = srcCanvas.height;
+    const ctx = out.getContext("2d");
+    ctx.drawImage(srcCanvas, 0, 0);
+    const imgData = ctx.getImageData(0, 0, out.width, out.height);
+    const d = imgData.data;
+    // Grayscale + gentle contrast boost so box lettering stands out cleanly from background
+    for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const boosted = Math.max(0, Math.min(255, (lum - 128) * 1.35 + 128));
+        d[i] = boosted;
+        d[i + 1] = boosted;
+        d[i + 2] = boosted;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return out.toDataURL("image/jpeg", 0.9);
+}
+
+async function runBrowserOcrOnDataUrl(dataUrl, mode = "paper") {
     const t0 = performance.now();
     const Tesseract = await loadBrowserOcrScript();
-    const res = await Tesseract.recognize(dataUrl, "eng+ara");
+    const langSpec = mode === "box" ? "eng" : "eng+ara";
+    const res = await Tesseract.recognize(dataUrl, langSpec);
     const ocrSeconds = Number(((performance.now() - t0) / 1000).toFixed(3));
-    const fullText = (res && res.data && res.data.text) ? res.data.text : "";
+    const dataObj = (res && res.data) || {};
+
+    if (mode === "box" && Array.isArray(dataObj.words) && dataObj.words.length > 0) {
+        // Filter out low-confidence wall/room-background hallucinations
+        const cleanWords = dataObj.words
+            .filter((w) => (w.confidence || 0) >= 48)
+            .map((w) => String(w.text || "").replace(/[^A-Za-z0-9.\-+]/g, "").trim())
+            .filter((t) => /[A-Za-z]{2,}|\d+\s*(?:mg|g|ml)?/i.test(t) && t.length >= 2);
+        const filteredText = cleanWords.join(" ").trim();
+        return {
+            fullText: filteredText,
+            lines: filteredText ? [filteredText] : [],
+            ocrSeconds,
+        };
+    }
+
+    const fullText = dataObj.text || "";
     const lines = fullText
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -505,8 +571,9 @@ if (snapBrowserCamBtn) {
                     return;
                 }
 
-                // Cloud fallback (Vercel HTTP 501): run in-browser OCR + /api/ocr-match-text
-                const { fullText, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
+                // Cloud fallback (Vercel HTTP 501): run clean English box OCR + /api/ocr-match-text
+                const enhancedDataUrl = preprocessCanvasForBoxOcr(canvas);
+                const { fullText, ocrSeconds } = await runBrowserOcrOnDataUrl(enhancedDataUrl, "box");
                 const resp = await fetch(`${API_BASE}/ocr-match-text`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -516,6 +583,8 @@ if (snapBrowserCamBtn) {
                         capture_seconds: capSeconds,
                         ocr_seconds: ocrSeconds,
                         start_time: startWall,
+                        end_time: nowWallClock(),
+                        client_medications: loadedMedications,
                     }),
                 });
                 const data = await parseApiJson(resp);
@@ -1061,6 +1130,7 @@ pollPicoHardwareStatus();
 
 setInterval(pollPicoHardwareStatus, 1000);
 setInterval(() => {
+    probeLocalHardwareEngine();
     loadMedications();
     loadResponseLogs();
     loadProjectMetrics();

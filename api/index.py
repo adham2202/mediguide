@@ -15,6 +15,7 @@ Raspberry Pi Pico W Wi-Fi Hotspot) run on the local server (`python web_server.p
 """
 
 import json
+import re
 import sys
 import tempfile
 import time
@@ -47,8 +48,39 @@ app.add_middleware(
 )
 
 TMP_DIR = Path(tempfile.gettempdir())
-db = CloudDatabaseManager(local_db_path=TMP_DIR / "mediguide_cloud.db")
+_CLOUD_DB_FILE = TMP_DIR / "mediguide_cloud.db"
+_FIRST_COLD_BOOT = not _CLOUD_DB_FILE.exists()
+db = CloudDatabaseManager(local_db_path=_CLOUD_DB_FILE)
 VOICE_SETTINGS_FILE = TMP_DIR / "voice_settings.json"
+
+INITIAL_CAREGIVER_MEDICATIONS: List[Dict[str, str]] = [
+    {"name": "Facibact", "arabic_name": "فاسيباكت", "scheduled_time": "11:30"},
+    {"name": "Brufen 400 mg", "arabic_name": "بروفين", "scheduled_time": "14:46"},
+    {"name": "Panadol Advance 500mg", "arabic_name": "بانادول ادفانس", "scheduled_time": "14:50"},
+    {"name": "Congestal", "arabic_name": "كونجستال", "scheduled_time": "14:51"},
+    {"name": "ostrivin", "arabic_name": "أوستريفين", "scheduled_time": "15:00"},
+    {"name": "Flumox", "arabic_name": "فلومكس", "scheduled_time": "15:13"},
+    {"name": "Concor 5mg", "arabic_name": "كونكور", "scheduled_time": "15:30"},
+    {"name": "Paracetamol 500 mg", "arabic_name": "باراسيتامول", "scheduled_time": "16:00"},
+    {"name": "Reparil Gel", "arabic_name": "ريباريل جل", "scheduled_time": "17:30"},
+    {"name": "Cetal 500mg", "arabic_name": "سيتال", "scheduled_time": "18:30"},
+    {"name": "Zyrtec 10mg", "arabic_name": "زيرتك", "scheduled_time": "22:00"},
+    {"name": "Proton 50mg", "arabic_name": "بروتون", "scheduled_time": "23:00"},
+    {"name": "Catafast", "arabic_name": "كاتافاست", "scheduled_time": "23:46"},
+    {"name": "Strepsils", "arabic_name": "ستربسل", "scheduled_time": "23:46"},
+]
+
+if _FIRST_COLD_BOOT and not db.cloud_enabled and not db.get_medications(active_only=True):
+    for _seed_m in INITIAL_CAREGIVER_MEDICATIONS:
+        try:
+            db.add_medication(
+                name=_seed_m["name"],
+                arabic_name=_seed_m["arabic_name"],
+                scheduled_time=_seed_m["scheduled_time"],
+                notes="",
+            )
+        except Exception:
+            pass
 
 _reminder_seq = 0
 _last_reminder_event: Optional[Dict[str, Any]] = None
@@ -104,6 +136,8 @@ class OcrMatchTextRequest(BaseModel):
     capture_seconds: Optional[float] = 0.0
     ocr_seconds: Optional[float] = 0.0
     start_time: Optional[str] = ""
+    end_time: Optional[str] = ""
+    client_medications: Optional[List[Dict[str, Any]]] = None
 
 
 def _load_selected_languages() -> List[str]:
@@ -133,15 +167,31 @@ def _safe_div(num: float, den: float) -> float:
     return round((num / den) * 100.0, 2) if den > 0 else 0.0
 
 
+def _norm_ocr_str(text: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9\s]", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _compute_box_similarity(ocr_text: str, registered_name: str) -> float:
+    norm_ocr = _norm_ocr_str(ocr_text)
+    norm_reg = _norm_ocr_str(registered_name)
+    if not norm_ocr or not norm_reg:
+        return 0.0
+    reg_tokens = norm_reg.split()
+    ocr_tokens = norm_ocr.split()
+    primary_brand = reg_tokens[0]
+    brand_token_score = max((fuzz.ratio(primary_brand, tok) for tok in ocr_tokens), default=0.0)
+    token_set = fuzz.token_set_ratio(norm_reg, norm_ocr)
+    partial = fuzz.partial_ratio(norm_reg, norm_ocr)
+    composite = 0.50 * brand_token_score + 0.30 * token_set + 0.20 * partial
+    return round(float(composite), 2)
+
+
 def _fuzzy_match(extracted_text: str, meds: List[Dict[str, Any]]) -> Dict[str, Any]:
-    text_low = extracted_text.lower().strip()
     best_med = None
     best_score = 0.0
     for med in meds:
-        target = str(med["name"]).lower().strip()
-        s1 = fuzz.token_set_ratio(target, text_low)
-        s2 = fuzz.partial_ratio(target, text_low)
-        score = round(max(s1, s2), 2)
+        score = _compute_box_similarity(extracted_text, str(med.get("name", "")))
         if score > best_score:
             best_score = score
             best_med = med
@@ -454,9 +504,25 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
 def api_ocr_match_text(payload: OcrMatchTextRequest):
     """Matches browser-captured box OCR text against registered medications and logs telemetry."""
     now = datetime.now()
-    wall_end = now.strftime("%H:%M:%S")
+    wall_end = payload.end_time or now.strftime("%H:%M:%S")
     wall_start = payload.start_time or wall_end
     meds = db.get_medications(active_only=True)
+    if payload.client_medications:
+        existing_names = {str(m.get("name", "")).strip().lower() for m in meds}
+        for cm in payload.client_medications:
+            cname = str(cm.get("name", "")).strip()
+            if cname and cname.lower() not in existing_names:
+                try:
+                    added = db.add_medication(
+                        name=cname,
+                        arabic_name=str(cm.get("arabic_name") or convert_med_en_to_ar(cname) or cname),
+                        scheduled_time=str(cm.get("scheduled_time") or "09:00"),
+                        notes=str(cm.get("notes") or ""),
+                    )
+                    meds.append(added)
+                    existing_names.add(cname.lower())
+                except Exception:
+                    pass
     res = _fuzzy_match(payload.extracted_text or "", meds)
     matched_med = res["medication"]
     langs = _load_selected_languages()
