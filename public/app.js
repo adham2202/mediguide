@@ -159,10 +159,10 @@ async function loadMedications() {
                     <td>
                         <div class="action-btn-group">
                             <button class="btn-secondary" onclick="openEditMedicationModal(${med.id})" title="Edit medicine name, Arabic name, time, or notes">
-                                ✏️ Edit
+                                Edit
                             </button>
                             <button class="btn-secondary" onclick="testMedicationReminder(${med.id})" title="Test reminder alert &amp; laptop voice now">
-                                🔔 Remind
+                                Remind
                             </button>
                             <button class="btn-danger" onclick="deleteMedication(${med.id})">
                                 Delete
@@ -822,7 +822,7 @@ function renderLiveReminder(rem) {
     const arName = rem.arabic_name || (rem.medication && rem.medication.arabic_name) || "";
     const labelName = arName && arName !== medName ? `${medName} (${arName})` : medName;
 
-    reminderHeadline.textContent = `⏰ It is time for ${labelName}!`;
+    reminderHeadline.textContent = `It is time for ${labelName}`;
     reminderTimeBadge.textContent = `Scheduled ${rem.scheduled_time || ""} • Triggered ${rem.triggered_at || ""}`;
 
     const anns = rem.announcements || [];
@@ -887,7 +887,7 @@ async function pollPicoHardwareStatus() {
 
         if (data.in_progress && !isScanningCamera && scanCameraBtn) {
             scanCameraBtn.disabled = true;
-            scanCameraBtn.textContent = "🔘 Pico W Pushbutton Pressed! Capturing & Running EasyOCR...";
+            scanCameraBtn.textContent = "Pico W Pushbutton Pressed — Capturing & Running EasyOCR...";
         } else if (!data.in_progress && !isScanningCamera && scanCameraBtn) {
             scanCameraBtn.disabled = false;
             updateTriggerKeyUI();
