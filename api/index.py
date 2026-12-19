@@ -22,9 +22,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
+import requests as http_requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel
 from rapidfuzz import fuzz
 
@@ -593,6 +596,30 @@ def api_ocr_match_text(payload: OcrMatchTextRequest):
         "time_window": f"Start: {wall_start} to {wall_end}",
         "image_data_url": payload.image_data_url or "",
     }
+
+
+@app.get("/api/tts")
+def api_tts_audio(text: str, lang: str = "ar"):
+    """Streams real MP3 TTS audio (Arabic, English, etc.) for reliable browser playback on Vercel."""
+    clean_text = (text or "").strip()[:350]
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Text is required.")
+    tl = lang if lang in lang_mod.LANGUAGES else "ar"
+    try:
+        url = (
+            "https://translate.google.com/translate_tts"
+            f"?ie=UTF-8&client=tw-ob&tl={quote(tl)}&q={quote(clean_text)}"
+        )
+        r = http_requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=8,
+        )
+        if r.status_code == 200 and len(r.content) > 256:
+            return Response(content=r.content, media_type="audio/mpeg")
+    except Exception:
+        pass
+    raise HTTPException(status_code=502, detail="TTS audio unavailable.")
 
 
 @app.post("/api/ocr-scan-camera")

@@ -305,19 +305,52 @@ async function loadResponseLogs() {
 }
 
 /**
- * Browser Web Speech Synthesis fallback (for Cloud / Browser Camera scans)
+ * Plays real MP3 voice announcements in the browser via /api/tts (works for Arabic
+ * and all languages on Windows/Mac/Mobile even when OS Arabic voices aren't installed),
+ * with automatic Web Speech API fallback.
  */
-function speakAnnouncementsInBrowser(announcements) {
-    if (!("speechSynthesis" in window) || !announcements || !announcements.length) return;
-    try {
-        window.speechSynthesis.cancel();
-        const langMap = { ar: "ar-SA", en: "en-US", fr: "fr-FR", es: "es-ES", de: "de-DE" };
-        for (const item of announcements) {
-            const utter = new SpeechSynthesisUtterance(item.text);
-            utter.lang = langMap[item.code] || item.code || "ar-SA";
-            window.speechSynthesis.speak(utter);
+let activeBrowserAudio = null;
+async function speakAnnouncementsInBrowser(announcements) {
+    if (!announcements || !announcements.length) return;
+    // Skip browser playback when connected to local Python server (already speaking on Laptop + Pico W)
+    if (API_BASE === LOCAL_ENGINE_API || window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+        return;
+    }
+    if (activeBrowserAudio) {
+        try {
+            activeBrowserAudio.pause();
+            activeBrowserAudio = null;
+        } catch (_) {}
+    }
+    for (const item of announcements) {
+        const text = (item && item.text) ? String(item.text).trim() : "";
+        if (!text) continue;
+        const code = item.code || item.lang || "ar";
+        const playedMp3 = await new Promise((resolve) => {
+            try {
+                const audioUrl = `${API_BASE}/tts?lang=${encodeURIComponent(code)}&text=${encodeURIComponent(text)}`;
+                const audio = new Audio(audioUrl);
+                activeBrowserAudio = audio;
+                audio.onended = () => resolve(true);
+                audio.onerror = () => resolve(false);
+                const p = audio.play();
+                if (p && typeof p.catch === "function") {
+                    p.catch(() => resolve(false));
+                }
+            } catch (_) {
+                resolve(false);
+            }
+        });
+        if (!playedMp3 && "speechSynthesis" in window) {
+            try {
+                window.speechSynthesis.cancel();
+                const langMap = { ar: "ar-SA", en: "en-US", fr: "fr-FR", es: "es-ES", de: "de-DE" };
+                const utter = new SpeechSynthesisUtterance(text);
+                utter.lang = langMap[code] || code;
+                window.speechSynthesis.speak(utter);
+            } catch (_) {}
         }
-    } catch (_) {}
+    }
 }
 
 function stripArabicScript(str) {
