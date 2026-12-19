@@ -123,7 +123,7 @@ async function loadMedications() {
         if (meds.length === 0) {
             medicationsTableBody.innerHTML = `
                 <tr>
-                    <td colspan="4" class="empty-row">No medications registered</td>
+                    <td colspan="3" class="empty-row">No medications registered</td>
                 </tr>
             `;
             return;
@@ -134,7 +134,6 @@ async function loadMedications() {
                 (med) => `
                 <tr>
                     <td><strong>${escapeHtml(med.name)}</strong></td>
-                    <td dir="rtl">${escapeHtml(med.arabic_name || med.name)}</td>
                     <td><span class="time-chip">${escapeHtml(med.scheduled_time)}</span></td>
                     <td>
                         <div class="action-btn-group">
@@ -151,7 +150,7 @@ async function loadMedications() {
         console.error("Failed to load medications:", err);
         medicationsTableBody.innerHTML = `
             <tr>
-                <td colspan="4" class="empty-row">Connection error</td>
+                <td colspan="3" class="empty-row">Connection error</td>
             </tr>
         `;
     }
@@ -176,7 +175,6 @@ function openEditMedicationModal(id) {
     if (!med || !editMedModal) return;
     document.getElementById("editMedId").value = med.id;
     document.getElementById("editMedName").value = med.name || "";
-    document.getElementById("editMedArabicName").value = med.arabic_name || med.name || "";
     document.getElementById("editMedTime").value = med.scheduled_time || "";
     document.getElementById("editMedNotes").value = med.notes || "";
     editFormFeedback.textContent = "";
@@ -198,7 +196,6 @@ if (editMedicationForm) {
         const id = document.getElementById("editMedId").value;
         const payload = {
             name: document.getElementById("editMedName").value.trim(),
-            arabic_name: document.getElementById("editMedArabicName").value.trim(),
             scheduled_time: document.getElementById("editMedTime").value.trim(),
             notes: document.getElementById("editMedNotes").value.trim(),
         };
@@ -294,20 +291,39 @@ function speakAnnouncementsInBrowser(announcements) {
     } catch (_) {}
 }
 
+function stripArabicScript(str) {
+    return String(str || "")
+        .replace(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function formatVoiceLinesEnglishOnly(anns, fallbackLabel) {
+    if (!anns || !anns.length) return fallbackLabel || "Voice played";
+    return anns
+        .map((a) => {
+            const cleanText = stripArabicScript(a.text || "");
+            const hasArabic = /[\u0600-\u06FF]/.test(a.text || "");
+            const display = hasArabic || !cleanText ? "Voice announcement played" : escapeHtml(cleanText);
+            return `<div class="voice-line"><span class="voice-lang">${escapeHtml(a.label || "Voice")}</span>${display}</div>`;
+        })
+        .join("");
+}
+
 /**
- * Render Live Medication Box Scan Result (Zero OCR Scores)
+ * Render Live Medication Box Scan Result (Zero OCR Scores, Zero Written Arabic)
  */
 function renderOcrResult(result) {
     ocrResultContainer.style.display = "block";
     if (result.image_data_url) {
         ocrScannedImg.src = result.image_data_url;
     }
-    ocrExtractedText.textContent = result.extracted_text || "No text detected";
+    ocrExtractedText.textContent = stripArabicScript(result.extracted_text) || "No text detected";
 
     if (result.matched && result.matched_medication) {
         ocrStatusBadge.textContent = "Verified Medication Match";
         ocrStatusBadge.className = "ocr-status-banner status-verified";
-        ocrMatchedMed.innerHTML = `<strong>${escapeHtml(result.matched_medication.name)}</strong> (${escapeHtml(result.matched_medication.arabic_name)}) · <span class="time-chip">${escapeHtml(result.matched_medication.scheduled_time)}</span>`;
+        ocrMatchedMed.innerHTML = `<strong>${escapeHtml(stripArabicScript(result.matched_medication.name))}</strong> · <span class="time-chip">${escapeHtml(result.matched_medication.scheduled_time)}</span>`;
     } else {
         ocrStatusBadge.textContent = "Medication Not Recognized — Please Try Again";
         ocrStatusBadge.className = "ocr-status-banner status-rejected";
@@ -315,16 +331,7 @@ function renderOcrResult(result) {
     }
 
     const anns = result.announcements || [];
-    if (anns.length) {
-        ocrArabicVoice.innerHTML = anns
-            .map(
-                (a) =>
-                    `<div class="voice-line" dir="auto"><span class="voice-lang">${escapeHtml(a.label)}</span>${escapeHtml(a.text)}</div>`
-            )
-            .join("");
-    } else {
-        ocrArabicVoice.textContent = result.arabic_announcement || "";
-    }
+    ocrArabicVoice.innerHTML = formatVoiceLinesEnglishOnly(anns, "Voice announcement played");
 
     if (result.button_to_voice_seconds !== undefined) {
         const winText = result.time_window ? `${result.time_window} · ` : "";
@@ -549,24 +556,20 @@ async function renderPaperScanResponse(data) {
             return `
                 <div class="paper-entry-card">
                     <div class="paper-entry-row">
-                        <strong>${escapeHtml(e.name)}</strong>
-                        ${badge}
-                    </div>
-                    <div class="paper-entry-row">
-                        <span dir="rtl">${escapeHtml(e.arabic_name)}</span>
+                        <strong>${escapeHtml(stripArabicScript(e.name))}</strong>
                         <span class="time-chip">${escapeHtml(e.scheduled_time || "09:00")}</span>
+                        ${badge}
                     </div>
                 </div>`;
         })
         .join("");
 
-    // Populate form inputs with latest captured entry for instant visibility & refresh database table
+    // Populate form inputs with latest captured entry & refresh database table
     const latest = entries[0];
     if (latest) {
-        document.getElementById("medName").value = latest.name || "";
-        document.getElementById("medArabicName").value = latest.arabic_name || "";
+        document.getElementById("medName").value = stripArabicScript(latest.name || "");
         document.getElementById("medTime").value = latest.scheduled_time || "09:00";
-        document.getElementById("medNotes").value = latest.notes || "";
+        document.getElementById("medNotes").value = stripArabicScript(latest.notes || "");
     }
 
     paperScanFeedback.textContent = `Automatically added ${data.saved_count || entries.length} medication(s) to database.`;
@@ -671,7 +674,6 @@ medicationForm.addEventListener("submit", async (event) => {
 
     const payload = {
         name: document.getElementById("medName").value.trim(),
-        arabic_name: document.getElementById("medArabicName").value.trim(),
         scheduled_time: document.getElementById("medTime").value.trim(),
         notes: document.getElementById("medNotes").value.trim(),
     };
@@ -735,7 +737,7 @@ function renderLanguages() {
             return `
                 <label class="lang-option ${checked ? "checked" : ""}">
                     <input type="checkbox" data-code="${l.code}" ${checked ? "checked" : ""} />
-                    <span>${escapeHtml(l.label)} <span class="lang-native">(${escapeHtml(l.native)})</span></span>
+                    <span>${escapeHtml(l.label)}</span>
                     ${checked ? `<span class="order-num">${idx + 1}</span>` : ""}
                 </label>`;
         })
@@ -916,24 +918,15 @@ if (reminderScanNowBtn) {
 
 function renderLiveReminder(rem) {
     if (!rem || !liveReminderBanner) return;
-    const medName = rem.medication_name || (rem.medication && rem.medication.name) || "Medication";
-    const arName = rem.arabic_name || (rem.medication && rem.medication.arabic_name) || "";
-    const labelName = arName && arName !== medName ? `${medName} (${arName})` : medName;
+    const medName = stripArabicScript(
+        rem.medication_name || (rem.medication && rem.medication.name) || "Medication"
+    );
 
-    reminderHeadline.textContent = `Time for ${labelName}`;
+    reminderHeadline.textContent = `Time for ${medName}`;
     reminderTimeBadge.textContent = `${rem.scheduled_time || ""} → ${rem.triggered_at || ""}`;
 
     const anns = rem.announcements || [];
-    if (anns.length) {
-        reminderSpokenBox.innerHTML = anns
-            .map(
-                (a) =>
-                    `<div class="voice-line" dir="auto"><span class="voice-lang">${escapeHtml(a.label)}</span>${escapeHtml(a.text)}</div>`
-            )
-            .join("");
-    } else {
-        reminderSpokenBox.textContent = rem.arabic_announcement || "";
-    }
+    reminderSpokenBox.innerHTML = formatVoiceLinesEnglishOnly(anns, "Voice reminder played");
 
     liveReminderBanner.style.display = "block";
     liveReminderBanner.scrollIntoView({ behavior: "smooth", block: "nearest" });

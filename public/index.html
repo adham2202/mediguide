@@ -6,8 +6,8 @@
     <title>MediGuide</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="style.css?v=15" />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="style.css?v=16" />
 </head>
 <body>
     <!-- Top Command Header -->
@@ -94,13 +94,8 @@
 
                 <form id="medicationForm">
                     <div class="form-group">
-                        <label for="medName">Medication Name (English)</label>
+                        <label for="medName">Medication Name</label>
                         <input type="text" id="medName" placeholder="Panadol Advance 500mg" required />
-                    </div>
-
-                    <div class="form-group">
-                        <label for="medArabicName">Arabic Name (الاسم بالعربية)</label>
-                        <input type="text" id="medArabicName" dir="rtl" placeholder="بانادول أدفانس" required />
                     </div>
 
                     <div class="form-row-two">
@@ -139,14 +134,13 @@
                         <thead>
                             <tr>
                                 <th>Medication</th>
-                                <th>Arabic Name</th>
                                 <th>Time</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody id="medicationsTableBody">
                             <tr>
-                                <td colspan="4" class="empty-row">Loading...</td>
+                                <td colspan="3" class="empty-row">Loading...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -320,12 +314,8 @@
             <form id="editMedicationForm">
                 <input type="hidden" id="editMedId" />
                 <div class="form-group">
-                    <label for="editMedName">Medication Name (English)</label>
+                    <label for="editMedName">Medication Name</label>
                     <input type="text" id="editMedName" required />
-                </div>
-                <div class="form-group">
-                    <label for="editMedArabicName">Arabic Name (الاسم بالعربية)</label>
-                    <input type="text" id="editMedArabicName" dir="rtl" required />
                 </div>
                 <div class="form-group">
                     <label for="editMedTime">Scheduled Time</label>
@@ -362,6 +352,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=15"></script>
+    <script src="app.js?v=16"></script>
 </body>
 </html>

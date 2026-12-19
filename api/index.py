@@ -35,7 +35,7 @@ if str(ROOT_DIR) not in sys.path:
 import config
 import languages as lang_mod
 from database import CloudDatabaseManager
-from prescription_parser import parse_schedule_lines
+from prescription_parser import convert_med_en_to_ar, parse_schedule_lines
 
 app = FastAPI(title="MediGuide Cloud Portal API")
 
@@ -75,14 +75,14 @@ DECOY_TEXTS: List[str] = [
 
 class MedicationCreateRequest(BaseModel):
     name: str
-    arabic_name: str
+    arabic_name: Optional[str] = ""
     scheduled_time: str
     notes: Optional[str] = ""
 
 
 class MedicationUpdateRequest(BaseModel):
     name: str
-    arabic_name: str
+    arabic_name: Optional[str] = ""
     scheduled_time: str
     notes: Optional[str] = ""
 
@@ -267,11 +267,13 @@ def api_get_medications():
 
 @app.post("/api/medications")
 def api_add_medication(payload: MedicationCreateRequest):
-    if not payload.name.strip() or not payload.arabic_name.strip():
-        raise HTTPException(status_code=400, detail="Medication name and Arabic name are required.")
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Medication name is required.")
+    ar_voice = (payload.arabic_name or "").strip() or convert_med_en_to_ar(clean_name) or clean_name
     med = db.add_medication(
-        name=payload.name.strip(),
-        arabic_name=payload.arabic_name.strip(),
+        name=clean_name,
+        arabic_name=ar_voice,
         scheduled_time=payload.scheduled_time.strip(),
         notes=(payload.notes or "").strip(),
     )
@@ -280,12 +282,14 @@ def api_add_medication(payload: MedicationCreateRequest):
 
 @app.put("/api/medications/{medication_id}")
 def api_update_medication(medication_id: int, payload: MedicationUpdateRequest):
-    if not payload.name.strip() or not payload.arabic_name.strip():
-        raise HTTPException(status_code=400, detail="Medication name and Arabic name are required.")
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Medication name is required.")
+    ar_voice = (payload.arabic_name or "").strip() or convert_med_en_to_ar(clean_name) or clean_name
     updated = db.update_medication(
         medication_id=medication_id,
-        name=payload.name.strip(),
-        arabic_name=payload.arabic_name.strip(),
+        name=clean_name,
+        arabic_name=ar_voice,
         scheduled_time=payload.scheduled_time.strip(),
         notes=(payload.notes or "").strip(),
     )

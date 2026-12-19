@@ -435,16 +435,18 @@ def api_get_medications():
 
 @app.post("/api/medications")
 def api_add_medication(req: MedicationCreateRequest):
+    from prescription_parser import convert_med_en_to_ar
+
     global _cached_live_ocr_bench
     try:
+        ar_voice_name = (req.arabic_name or "").strip() or convert_med_en_to_ar(req.name.strip()) or req.name.strip()
         created = db.add_medication(
             name=req.name,
             scheduled_time=req.scheduled_time,
-            arabic_name=req.arabic_name,
+            arabic_name=ar_voice_name,
             notes=req.notes or "",
         )
         _cached_live_ocr_bench = None
-        # Pre-cache Arabic voice announcement for fast playback
         try:
             speech_engine.precache_medication_announcements([created])
         except Exception:
@@ -456,13 +458,16 @@ def api_add_medication(req: MedicationCreateRequest):
 
 @app.put("/api/medications/{medication_id}")
 def api_update_medication(medication_id: int, req: MedicationCreateRequest):
+    from prescription_parser import convert_med_en_to_ar
+
     global _cached_live_ocr_bench
+    ar_voice_name = (req.arabic_name or "").strip() or convert_med_en_to_ar(req.name.strip()) or req.name.strip()
     try:
         updated = db.update_medication(
             medication_id=medication_id,
             name=req.name,
             scheduled_time=req.scheduled_time,
-            arabic_name=req.arabic_name,
+            arabic_name=ar_voice_name,
             notes=req.notes or "",
         )
     except ValueError as exc:

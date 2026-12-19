@@ -59,7 +59,7 @@ html {
 }
 
 body {
-    font-family: "IBM Plex Sans", "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 0.9375rem;
     background-color: var(--bg-canvas);
     color: var(--ink);
