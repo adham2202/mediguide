@@ -253,7 +253,6 @@ label.checkbox-row {
     height: 10px;
     border-radius: 50%;
     background-color: var(--accent);
-    animation: pulseKey 0.9s infinite alternate;
 }
 
 .reminder-actions {
@@ -789,7 +788,7 @@ label.checkbox-row {
     }
 }
 
-.ocr-image-col h4 {
+.ocr-image-col h3 {
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--ink-muted);
