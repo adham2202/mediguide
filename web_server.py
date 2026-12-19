@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import config
+import languages as lang_mod
 from database import CloudDatabaseManager
 from metrics_evaluator import MediGuideMetricsEvaluator
 from ocr_engine import MedicationOCREngine
@@ -504,11 +505,34 @@ def _process_scanned_schedule_paper(
 
     entries = parsed["entries"]
     saved_meds = []
+    existing_meds = db.get_medications(active_only=True)
 
     for item in entries:
         item["saved"] = False
         item["id"] = None
-        if auto_save and item.get("name") and item.get("scheduled_time"):
+        if not item.get("name"):
+            continue
+        # Ensure automatic database save even if time was missing/unclear on the paper
+        if not item.get("scheduled_time"):
+            item["scheduled_time"] = "09:00"
+            item["time_en"] = "9:00 AM"
+            item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
+
+        if auto_save:
+            dup = next(
+                (
+                    m
+                    for m in existing_meds
+                    if str(m.get("name", "")).strip().lower() == item["name"].strip().lower()
+                    and str(m.get("scheduled_time", "")).strip() == item["scheduled_time"].strip()
+                ),
+                None,
+            )
+            if dup is not None:
+                item["saved"] = True
+                item["id"] = dup.get("id")
+                saved_meds.append(dup)
+                continue
             try:
                 created = db.add_medication(
                     name=item["name"],
@@ -519,6 +543,7 @@ def _process_scanned_schedule_paper(
                 item["saved"] = True
                 item["id"] = created.get("id")
                 saved_meds.append(created)
+                existing_meds.append(created)
             except ValueError:
                 item["saved"] = False
 
@@ -544,6 +569,83 @@ def _process_scanned_schedule_paper(
         "total_seconds": total_sec,
         "time_window": f"Start: {wall_start_str} to {wall_end_str}",
         "image_data_url": _encode_image_base64(image_path),
+    }
+
+
+class ScheduleParseTextRequest(BaseModel):
+    lines: List[str]
+    image_data_url: Optional[str] = ""
+    capture_seconds: Optional[float] = 0.0
+    ocr_seconds: Optional[float] = 0.0
+    start_time: Optional[str] = ""
+
+
+@app.post("/api/schedule-parse-text")
+def api_schedule_parse_text(payload: ScheduleParseTextRequest):
+    """Parses browser-captured OCR lines from a schedule paper and automatically saves to the database."""
+    from prescription_parser import parse_schedule_lines
+
+    wall_end = datetime.now().strftime("%H:%M:%S")
+    wall_start = payload.start_time or wall_end
+    entries = parse_schedule_lines(payload.lines or [])
+    saved_meds = []
+    existing_meds = db.get_medications(active_only=True)
+
+    for item in entries:
+        item["saved"] = False
+        item["id"] = None
+        if not item.get("name"):
+            continue
+        if not item.get("scheduled_time"):
+            item["scheduled_time"] = "09:00"
+            item["time_en"] = "9:00 AM"
+            item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
+
+        dup = next(
+            (
+                m
+                for m in existing_meds
+                if str(m.get("name", "")).strip().lower() == item["name"].strip().lower()
+                and str(m.get("scheduled_time", "")).strip() == item["scheduled_time"].strip()
+            ),
+            None,
+        )
+        if dup is not None:
+            item["saved"] = True
+            item["id"] = dup.get("id")
+            saved_meds.append(dup)
+            continue
+
+        try:
+            created = db.add_medication(
+                name=item["name"],
+                scheduled_time=item["scheduled_time"],
+                arabic_name=item.get("arabic_name") or item["name"],
+                notes=item.get("notes") or "Scanned from paper",
+            )
+            item["saved"] = True
+            item["id"] = created.get("id")
+            saved_meds.append(created)
+            existing_meds.append(created)
+        except ValueError:
+            item["saved"] = False
+
+    if saved_meds:
+        threading.Thread(
+            target=speech_engine.precache_medication_announcements,
+            args=(saved_meds,),
+            daemon=True,
+        ).start()
+
+    return {
+        "status": "ok" if entries else "no_entries_detected",
+        "auto_save": True,
+        "entries": entries,
+        "saved_count": len(saved_meds),
+        "saved_medications": saved_meds,
+        "extracted_text": "\n".join(payload.lines or []),
+        "time_window": f"Start: {wall_start} to {wall_end}",
+        "image_data_url": payload.image_data_url or "",
     }
 
 

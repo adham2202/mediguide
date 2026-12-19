@@ -3,68 +3,52 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MediGuide — Caregiver Portal</title>
+    <title>MediGuide</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="style.css?v=13" />
+    <link rel="stylesheet" href="style.css?v=14" />
 </head>
 <body>
-    <!-- Top Application Bar -->
+    <!-- Top Command Header -->
     <header class="app-header">
         <div class="header-container">
             <div class="brand">
                 <span class="brand-mark" aria-hidden="true">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="5"/></svg>
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="5"/></svg>
                 </span>
-                <div class="brand-copy">
-                    <h1>MediGuide</h1>
-                    <p>Caregiver Portal &amp; Live OCR Assistant</p>
-                </div>
+                <h1>MediGuide</h1>
             </div>
 
             <nav class="header-nav" aria-label="Workspace sections">
                 <a href="#schedules">Schedules</a>
-                <a href="#voice">Voice</a>
-                <a href="#live-scan">Live Scan</a>
+                <a href="#voice">Languages</a>
+                <a href="#live-scan">Scanner</a>
                 <a href="#logs">Logs</a>
                 <a href="#timing">Timing</a>
             </nav>
 
             <div class="status-pill" id="cloudStatusPill">
                 <span class="dot" aria-hidden="true"></span>
-                <span id="cloudStatusText">Cloud DB Connected</span>
+                <span id="cloudStatusText">Connected</span>
             </div>
         </div>
     </header>
 
-    <!-- Main Application Container -->
+    <!-- Main Workspace -->
     <div class="app-shell">
-        <!-- Strict Safety Notice -->
-        <aside class="safety-notice" role="note">
-            <span class="notice-icon" aria-hidden="true">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
-            </span>
-            <p>
-                <strong>Medical Safety Guardrail:</strong>
-                MediGuide only announces caregiver-registered medication names and scheduled times.
-                Response logs track interaction timing only (<em>On-time</em>, <em>Late</em>, <em>No response</em>) and
-                <strong>never assume actual medication ingestion</strong>.
-            </p>
-        </aside>
-
-        <!-- Live Automatic Medication Time Reminder Banner -->
+        <!-- Live Scheduled Medication Reminder Banner -->
         <section id="liveReminderBanner" class="reminder-banner" style="display: none;" role="alert" aria-live="assertive">
             <div class="reminder-banner-header">
                 <div class="reminder-title-wrap">
-                    <span class="reminder-pulse-dot" aria-hidden="true"></span>
-                    <strong id="reminderHeadline">Medication Time Reminder</strong>
+                    <span class="reminder-dot" aria-hidden="true"></span>
+                    <strong id="reminderHeadline">Medication Reminder</strong>
                     <span id="reminderTimeBadge" class="badge badge-ontime"></span>
                 </div>
                 <div class="reminder-actions">
                     <button type="button" class="btn-primary btn-inline" id="reminderScanNowBtn">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-                        <span>Scan Medicine Box Now</span>
+                        <span>Scan Box</span>
                     </button>
                     <button type="button" class="btn-secondary" id="dismissReminderBtn">Dismiss</button>
                 </div>
@@ -72,108 +56,80 @@
             <div id="reminderSpokenBox" class="voice-callout"></div>
         </section>
 
-        <!-- Workspace Grid -->
         <main class="workspace-grid">
-            <!-- Section 1: Register New Medication -->
+            <!-- Section 1: Add Medication (Paper Auto-Scan + Manual Entry) -->
             <section class="panel" id="schedules">
-                <div class="panel-head">
-                    <h2>Register Medication Schedule</h2>
-                    <p class="panel-subtitle">
-                        Scan a prescription or written schedule in <strong>English &amp; Arabic</strong>, or enter details below.
-                    </p>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+                        </span>
+                        <h2>Add Medication</h2>
+                    </div>
                 </div>
 
-                <!-- Automatic Paper / Prescription Scanner Well -->
+                <!-- 1-Click Paper / Prescription Auto-Database Scanner -->
                 <div class="sub-well">
-                    <div class="sub-well-title">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                        <span>Scan Paper or Prescription</span>
-                    </div>
-                    <p class="sub-well-hint">
-                        Hold a paper schedule in front of the laptop camera or choose an image (e.g.,
-                        <code>Panadol Advance 500mg - بانادول أدفانس - 08:30 PM</code>).
-                    </p>
-
-                    <button type="button" class="btn-primary" id="scanPaperCameraBtn">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-                        <span>Scan Paper with Laptop Camera</span>
-                    </button>
-
-                    <div class="paper-upload-row">
-                        <input type="file" id="paperImageInput" accept="image/*" aria-label="Upload prescription or schedule paper image" />
-                        <button type="button" class="btn-secondary" id="scanPaperUploadBtn">
-                            Scan Uploaded Paper
+                    <div class="scan-btn-grid">
+                        <button type="button" class="btn-primary" id="scanPaperCameraBtn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                            <span>Scan Paper Camera</span>
                         </button>
+                        <button type="button" class="btn-secondary btn-upload" id="scanPaperUploadTriggerBtn">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            <span>Upload Paper</span>
+                        </button>
+                        <input type="file" id="paperImageInput" accept="image/*" hidden />
                     </div>
-
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="paperAutoSaveCheckbox" checked />
-                        <span>Auto-save captured medicine &amp; time directly to database</span>
-                    </label>
 
                     <div id="paperScanFeedback" class="feedback-msg"></div>
 
                     <div id="paperScanResultBox" class="paper-scan-result" style="display: none;">
                         <img id="paperScanPreviewImg" class="paper-preview-img" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'%3E%3C/svg%3E" alt="Scanned Schedule Paper" />
                         <div id="paperScanEntriesList" class="paper-entries-list"></div>
-                        <div class="paper-raw-line">
-                            <small><strong>Raw OCR Text:</strong> <code id="paperRawText"></code></small>
-                        </div>
                     </div>
                 </div>
 
-                <div class="or-divider"><span>or enter manually</span></div>
+                <div class="or-divider"><span>Manual Entry</span></div>
 
                 <form id="medicationForm">
                     <div class="form-group">
-                        <label for="medName">Medication Box Name (English / Printed Text for OCR) *</label>
-                        <input
-                            type="text"
-                            id="medName"
-                            placeholder="e.g., Panadol Advance 500mg"
-                            required
-                        />
-                        <small>New medications work immediately with OCR without retraining.</small>
+                        <label for="medName">Medication Name (English)</label>
+                        <input type="text" id="medName" placeholder="Panadol Advance 500mg" required />
                     </div>
 
                     <div class="form-group">
-                        <label for="medArabicName">Arabic Spoken Name (الاسم بالعربية للنطق الصوتي) *</label>
-                        <input
-                            type="text"
-                            id="medArabicName"
-                            dir="rtl"
-                            placeholder="مثال: بانادول أدفانس"
-                            required
-                        />
+                        <label for="medArabicName">Arabic Name (الاسم بالعربية)</label>
+                        <input type="text" id="medArabicName" dir="rtl" placeholder="بانادول أدفانس" required />
                     </div>
 
                     <div class="form-row-two">
                         <div class="form-group">
-                            <label for="medTime">Scheduled Time (24-Hour) *</label>
+                            <label for="medTime">Scheduled Time</label>
                             <input type="time" id="medTime" required />
                         </div>
 
                         <div class="form-group">
-                            <label for="medNotes">Caregiver Notes (Optional)</label>
-                            <input type="text" id="medNotes" placeholder="e.g., After breakfast" />
+                            <label for="medNotes">Notes</label>
+                            <input type="text" id="medNotes" placeholder="Optional" />
                         </div>
                     </div>
 
                     <button type="submit" class="btn-primary" id="saveBtn">
-                        Save Medication Schedule
+                        Save Medication
                     </button>
                     <div id="formFeedback" class="feedback-msg"></div>
                 </form>
             </section>
 
-            <!-- Section 2: Registered Medications List -->
+            <!-- Section 2: Registered Medications -->
             <section class="panel">
-                <div class="panel-head-row">
-                    <div>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                        </span>
                         <h2>Registered Medications</h2>
-                        <p class="panel-subtitle">
-                            Active schedules monitored within ±1 min reminder accuracy and ≥80% OCR confidence.
-                        </p>
                     </div>
                     <button class="btn-secondary" id="refreshMedsBtn">Refresh</button>
                 </div>
@@ -182,15 +138,15 @@
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>Box Name (OCR)</th>
-                                <th>Arabic Voice Name</th>
-                                <th>Scheduled</th>
+                                <th>Medication</th>
+                                <th>Arabic Name</th>
+                                <th>Time</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody id="medicationsTableBody">
                             <tr>
-                                <td colspan="4" class="empty-row">Loading registered medications...</td>
+                                <td colspan="4" class="empty-row">Loading...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -199,89 +155,77 @@
 
             <!-- Voice Announcement Languages -->
             <section class="panel full-width" id="voice">
-                <div class="panel-head-row">
-                    <div>
-                        <h2>Voice Announcement Languages</h2>
-                        <p class="panel-subtitle">
-                            Select the languages MediGuide speaks in order. Arabic uses the Arabic spoken name; other languages use the printed box name.
-                        </p>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                        </span>
+                        <h2>Voice Languages</h2>
                     </div>
                     <button type="button" class="btn-primary btn-inline" id="saveLangBtn">Save Languages</button>
                 </div>
-                <div id="langCheckboxList" class="lang-grid">Loading languages...</div>
-                <div class="lang-order">
-                    <strong>Speaking order:</strong> <span id="langOrderText">—</span>
-                </div>
+                <div id="langCheckboxList" class="lang-grid">Loading...</div>
                 <div id="langFeedback" class="feedback-msg"></div>
             </section>
 
-            <!-- Section 3: Live OCR & Camera Recognition Verifier (Camera Only) -->
+            <!-- Section 3: Live Camera Scanner -->
             <section class="panel full-width" id="live-scan">
-                <div class="panel-head">
-                    <h2>Live OCR &amp; Camera Recognition Verifier</h2>
-                    <p class="panel-subtitle">
-                        Hold a medication box steady in front of the laptop camera and trigger via Raspberry Pi Pico W pushbutton or keyboard shortcut (Target Confidence: <strong>≥ 80.0%</strong>).
-                    </p>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                        </span>
+                        <h2>Live Camera Scanner</h2>
+                    </div>
                 </div>
 
-                <div class="sub-well">
+                <div class="scanner-toolbar">
                     <div class="keybind-bar">
                         <div class="keybind-info">
-                            <span class="keybind-label">Active Trigger Key</span>
+                            <span class="keybind-label">Trigger Key</span>
                             <span id="currentKeyBadge" class="key-badge">Space</span>
                         </div>
                         <div class="keybind-actions">
-                            <button type="button" class="btn-secondary" id="changeKeyBtn">
-                                Choose Any Key
-                            </button>
-                            <button type="button" class="btn-secondary" id="anyKeyModeBtn">
-                                Use Any-Key Mode
-                            </button>
+                            <button type="button" class="btn-secondary" id="changeKeyBtn">Bind Key</button>
+                            <button type="button" class="btn-secondary" id="anyKeyModeBtn">Any Key</button>
                         </div>
                     </div>
 
                     <button type="button" class="btn-primary" id="scanCameraBtn">
-                        Capture from Laptop Camera &amp; Run OCR (or Press Space)
+                        Capture Camera &amp; Scan Medication
                     </button>
                 </div>
 
-                <!-- Live OCR Inspection Output -->
+                <!-- Live Scan Output (Zero OCR Scores) -->
                 <div id="ocrResultContainer" class="ocr-result-panel" style="display: none;">
                     <div class="ocr-result-grid">
                         <div class="ocr-image-col">
-                            <h3>Captured Box Frame</h3>
-                            <img id="ocrScannedImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'%3E%3C/svg%3E" alt="Scanned Medication Box" />
+                            <h3>Captured Frame</h3>
+                            <img id="ocrScannedImg" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 9'%3E%3C/svg%3E" alt="Captured Medication Box" />
                         </div>
                         <div class="ocr-details-col">
                             <div id="ocrStatusBadge" class="ocr-status-banner"></div>
                             <div class="ocr-kv-list">
-                                <div><strong>Extracted OCR Text:</strong> <code id="ocrExtractedText"></code></div>
-                                <div><strong>Best Match Confidence:</strong> <span id="ocrConfidenceScore"></span> (Threshold: <code>≥ 80.0%</code>)</div>
                                 <div><strong>Matched Medication:</strong> <span id="ocrMatchedMed"></span></div>
-                                <div><strong>Voice Announcement(s):</strong> <div id="ocrArabicVoice" class="voice-callout"></div></div>
-                                <div><strong>Processing Time:</strong> <span id="ocrTimingInfo"></span></div>
-                                <div><strong>Scores Against Registered Medications:</strong>
-                                    <ul id="ocrAllScoresList" class="scores-list"></ul>
-                                </div>
+                                <div><strong>Detected Text:</strong> <code id="ocrExtractedText"></code></div>
+                                <div><strong>Voice Output:</strong> <div id="ocrArabicVoice" class="voice-callout"></div></div>
+                                <div><strong>Timing:</strong> <span id="ocrTimingInfo"></span></div>
                             </div>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- Section 4: User Response Classification Logs -->
+            <!-- Section 4: Response Classification Logs (Zero OCR Score Column) -->
             <section class="panel full-width" id="logs">
-                <div class="panel-head-row">
-                    <div>
-                        <h2>User Interaction &amp; Response Classification Logs</h2>
-                        <p class="panel-subtitle">
-                            Classifies patient interaction timing into
-                            <span class="badge badge-ontime">On-time response</span>
-                            <span class="badge badge-late">Late response</span>
-                            <span class="badge badge-none">No response recorded</span>
-                        </p>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        </span>
+                        <h2>Response Logs</h2>
                     </div>
-                    <button class="btn-secondary" id="refreshLogsBtn">Refresh Logs</button>
+                    <button class="btn-secondary" id="refreshLogsBtn">Refresh</button>
                 </div>
                 <div class="table-wrapper">
                     <table class="data-table">
@@ -290,14 +234,13 @@
                                 <th>Medication</th>
                                 <th>Scheduled</th>
                                 <th>Responded At</th>
-                                <th>Delay (min)</th>
-                                <th>OCR Score</th>
+                                <th>Delay</th>
                                 <th>Classification</th>
                             </tr>
                         </thead>
                         <tbody id="logsTableBody">
                             <tr>
-                                <td colspan="6" class="empty-row">Loading response logs...</td>
+                                <td colspan="5" class="empty-row">No logs yet</td>
                             </tr>
                         </tbody>
                     </table>
@@ -306,28 +249,24 @@
 
             <!-- Section 5: Time Response & Time Drift -->
             <section class="panel full-width" id="timing">
-                <div class="panel-head-row">
-                    <div>
+                <div class="panel-title-bar">
+                    <div class="title-with-icon">
+                        <span class="panel-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5"/><path d="M9 2h6"/></svg>
+                        </span>
                         <h2>Time Response &amp; Time Drift</h2>
-                        <p class="panel-subtitle">
-                            Live telemetry for end-to-end scan latency (<code>Start: HH:MM:SS to HH:MM:SS</code>) and scheduled reminder drift.
-                        </p>
                     </div>
                     <div class="panel-actions">
-                        <button type="button" class="btn-secondary" id="resetTelemetryBtn" title="Clear stored scan timings for a clean run">
-                            Reset Timings
-                        </button>
+                        <button type="button" class="btn-secondary" id="resetTelemetryBtn">Reset</button>
                         <button type="button" class="btn-primary btn-inline" id="refreshMetricsBtn">Refresh</button>
                     </div>
                 </div>
 
-                <!-- Precision Two-Column Telemetry Bar -->
                 <div class="telemetry-strip" id="metricsGrid">
                     <div class="telemetry-cell">
                         <div class="telemetry-label-row">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5"/><path d="M9 2h6"/></svg>
                             <span>Time Response</span>
-                            <span class="telemetry-target">Target ≤ 5.0s</span>
+                            <span class="telemetry-target">≤ 5.0s</span>
                         </div>
                         <div class="telemetry-value" id="m1Value">—</div>
                         <div class="telemetry-meta" id="m1Sub">Start: --:--:-- to --:--:--</div>
@@ -335,9 +274,8 @@
 
                     <div class="telemetry-cell">
                         <div class="telemetry-label-row">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
                             <span>Reminder Drift</span>
-                            <span class="telemetry-target">Target ≤ ±1.0 min</span>
+                            <span class="telemetry-target">≤ ±1.0 min</span>
                         </div>
                         <div class="telemetry-value" id="m2Value">—</div>
                         <div class="telemetry-meta" id="m2Sub">Start: --:--:00 to --:--:--</div>
@@ -345,22 +283,22 @@
                 </div>
 
                 <div class="timing-log-section">
-                    <h3 class="timing-log-heading">Measured Time Response Log (<code>Start: HH:MM:SS to HH:MM:SS</code>)</h3>
+                    <h3 class="timing-log-heading">Time Response Log</h3>
                     <div class="table-wrapper">
                         <table class="data-table">
                             <thead>
                                 <tr>
                                     <th>#</th>
-                                    <th>Trigger Source</th>
-                                    <th>Time Window (Start → End)</th>
-                                    <th>Elapsed (s)</th>
-                                    <th>Stage Breakdown</th>
-                                    <th>OCR Result</th>
+                                    <th>Trigger</th>
+                                    <th>Time Window</th>
+                                    <th>Elapsed</th>
+                                    <th>Stages</th>
+                                    <th>Result</th>
                                 </tr>
                             </thead>
                             <tbody id="telemetryTableBody">
                                 <tr>
-                                    <td colspan="6" class="empty-row">No scan timings recorded yet. Press the Pico W button or trigger a camera scan above.</td>
+                                    <td colspan="6" class="empty-row">No timings recorded</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -373,43 +311,57 @@
     <!-- Edit Medication Modal -->
     <div id="editMedModal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
         <div class="modal-card">
-            <div class="panel-head-row modal-head">
-                <h2 id="editModalTitle">Edit Registered Medication</h2>
-                <button type="button" class="btn-secondary btn-icon-close" id="closeEditModalBtn" aria-label="Close edit dialog">
+            <div class="panel-title-bar modal-head">
+                <h2 id="editModalTitle">Edit Medication</h2>
+                <button type="button" class="btn-secondary btn-icon-close" id="closeEditModalBtn" aria-label="Close">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
             <form id="editMedicationForm">
                 <input type="hidden" id="editMedId" />
                 <div class="form-group">
-                    <label for="editMedName">Medication Box Name (English) *</label>
+                    <label for="editMedName">Medication Name (English)</label>
                     <input type="text" id="editMedName" required />
                 </div>
                 <div class="form-group">
-                    <label for="editMedArabicName">Arabic Spoken Name (الاسم بالعربية) *</label>
+                    <label for="editMedArabicName">Arabic Name (الاسم بالعربية)</label>
                     <input type="text" id="editMedArabicName" dir="rtl" required />
                 </div>
                 <div class="form-group">
-                    <label for="editMedTime">Scheduled Time (24-Hour HH:MM) *</label>
+                    <label for="editMedTime">Scheduled Time</label>
                     <input type="time" id="editMedTime" required />
                 </div>
                 <div class="form-group">
-                    <label for="editMedNotes">Caregiver Notes (Optional)</label>
+                    <label for="editMedNotes">Notes</label>
                     <input type="text" id="editMedNotes" />
                 </div>
                 <div id="editFormFeedback" class="feedback-msg"></div>
                 <div class="modal-actions">
                     <button type="button" class="btn-secondary" id="cancelEditBtn">Cancel</button>
-                    <button type="submit" class="btn-primary btn-inline" id="saveEditBtn">Save Changes</button>
+                    <button type="submit" class="btn-primary btn-inline" id="saveEditBtn">Save</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <footer class="app-footer">
-        <p>MediGuide — Grade 12 STEM Capstone Project · Built for Accessibility &amp; Patient Safety</p>
-    </footer>
+    <!-- Browser Camera Modal (Cloud & Fallback Live Webcam Capture) -->
+    <div id="browserCameraModal" class="modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="browserCamTitle">
+        <div class="modal-card modal-cam-card">
+            <div class="panel-title-bar modal-head">
+                <h2 id="browserCamTitle">Camera Scan</h2>
+                <button type="button" class="btn-secondary btn-icon-close" id="closeBrowserCamBtn" aria-label="Close camera">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+            <video id="browserCamVideo" class="cam-video-preview" autoplay playsinline muted></video>
+            <div id="browserCamStatus" class="feedback-msg"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn-secondary" id="cancelBrowserCamBtn">Cancel</button>
+                <button type="button" class="btn-primary btn-inline" id="snapBrowserCamBtn">Capture &amp; Scan</button>
+            </div>
+        </div>
+    </div>
 
-    <script src="app.js?v=13"></script>
+    <script src="app.js?v=14"></script>
 </body>
 </html>

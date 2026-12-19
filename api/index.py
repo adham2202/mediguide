@@ -35,6 +35,7 @@ if str(ROOT_DIR) not in sys.path:
 import config
 import languages as lang_mod
 from database import CloudDatabaseManager
+from prescription_parser import parse_schedule_lines
 
 app = FastAPI(title="MediGuide Cloud Portal API")
 
@@ -88,6 +89,22 @@ class MedicationUpdateRequest(BaseModel):
 
 class VoiceLanguagesRequest(BaseModel):
     languages: List[str]
+
+
+class ScheduleParseTextRequest(BaseModel):
+    lines: List[str]
+    image_data_url: Optional[str] = ""
+    capture_seconds: Optional[float] = 0.0
+    ocr_seconds: Optional[float] = 0.0
+    start_time: Optional[str] = ""
+
+
+class OcrMatchTextRequest(BaseModel):
+    extracted_text: str
+    image_data_url: Optional[str] = ""
+    capture_seconds: Optional[float] = 0.0
+    ocr_seconds: Optional[float] = 0.0
+    start_time: Optional[str] = ""
 
 
 def _load_selected_languages() -> List[str]:
@@ -373,6 +390,150 @@ def api_test_reminder(medication_id: int):
         "arabic_announcement": announcements[0]["text"] if announcements else "",
     }
     return {"status": "ok", "reminder": _last_reminder_event}
+
+
+@app.post("/api/schedule-parse-text")
+def api_schedule_parse_text(payload: ScheduleParseTextRequest):
+    """Parses browser-captured OCR lines from a schedule paper and automatically saves to the database."""
+    wall_end = datetime.now().strftime("%H:%M:%S")
+    wall_start = payload.start_time or wall_end
+    entries = parse_schedule_lines(payload.lines or [])
+    saved_meds = []
+    existing_meds = db.get_medications(active_only=True)
+
+    for item in entries:
+        item["saved"] = False
+        item["id"] = None
+        if not item.get("name"):
+            continue
+        if not item.get("scheduled_time"):
+            item["scheduled_time"] = "09:00"
+            item["time_en"] = "9:00 AM"
+            item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
+
+        dup = next(
+            (
+                m
+                for m in existing_meds
+                if str(m.get("name", "")).strip().lower() == item["name"].strip().lower()
+                and str(m.get("scheduled_time", "")).strip() == item["scheduled_time"].strip()
+            ),
+            None,
+        )
+        if dup is not None:
+            item["saved"] = True
+            item["id"] = dup.get("id")
+            saved_meds.append(dup)
+            continue
+
+        try:
+            created = db.add_medication(
+                name=item["name"],
+                scheduled_time=item["scheduled_time"],
+                arabic_name=item.get("arabic_name") or item["name"],
+                notes=item.get("notes") or "Scanned from paper",
+            )
+            item["saved"] = True
+            item["id"] = created.get("id")
+            saved_meds.append(created)
+            existing_meds.append(created)
+        except ValueError:
+            item["saved"] = False
+
+    return {
+        "status": "ok" if entries else "no_entries_detected",
+        "auto_save": True,
+        "entries": entries,
+        "saved_count": len(saved_meds),
+        "saved_medications": saved_meds,
+        "extracted_text": "\n".join(payload.lines or []),
+        "time_window": f"Start: {wall_start} to {wall_end}",
+        "image_data_url": payload.image_data_url or "",
+    }
+
+
+@app.post("/api/ocr-match-text")
+def api_ocr_match_text(payload: OcrMatchTextRequest):
+    """Matches browser-captured box OCR text against registered medications and logs telemetry."""
+    now = datetime.now()
+    wall_end = now.strftime("%H:%M:%S")
+    wall_start = payload.start_time or wall_end
+    meds = db.get_medications(active_only=True)
+    res = _fuzzy_match(payload.extracted_text or "", meds)
+    matched_med = res["medication"]
+    langs = _load_selected_languages()
+    announcements = []
+
+    if res["matched"] and matched_med:
+        for code in langs:
+            info = lang_mod.LANGUAGES.get(code, {})
+            txt = lang_mod.build_recognized_message(
+                code,
+                matched_med["name"],
+                matched_med.get("arabic_name") or matched_med["name"],
+                matched_med["scheduled_time"],
+            )
+            announcements.append({"code": code, "label": info.get("label", code), "text": txt})
+
+        # Compute timing delay against scheduled_time
+        hhmm = str(matched_med.get("scheduled_time", "09:00"))
+        parts = hhmm.split(":")
+        h_val = int(parts[0]) if len(parts) == 2 else 9
+        m_val = int(parts[1]) if len(parts) == 2 else 0
+        sched_dt = now.replace(hour=h_val, minute=m_val, second=0, microsecond=0)
+        delay_min = round((now - sched_dt).total_seconds() / 60.0, 2)
+        cls_label = (
+            config.CLASS_ON_TIME
+            if abs(delay_min) <= config.ON_TIME_WINDOW_MINUTES
+            else config.CLASS_LATE
+        )
+        db.log_response(
+            medication_id=matched_med["id"],
+            medication_name=matched_med["name"],
+            scheduled_time=matched_med["scheduled_time"],
+            classification=cls_label,
+            delay_minutes=delay_min,
+            ocr_confidence=res["confidence"],
+        )
+    else:
+        for code in langs:
+            info = lang_mod.LANGUAGES.get(code, {})
+            txt = lang_mod.build_retry_message(code)
+            announcements.append({"code": code, "label": info.get("label", code), "text": txt})
+
+    cap_s = round(float(payload.capture_seconds or 0.0), 3)
+    ocr_s = round(float(payload.ocr_seconds or 0.0), 3)
+    spch_s = 0.05
+    total_s = round(cap_s + ocr_s + spch_s, 3)
+
+    db.log_scan_telemetry(
+        trigger_source="Browser Camera Scan",
+        capture_seconds=cap_s,
+        ocr_seconds=ocr_s,
+        speech_seconds=spch_s,
+        button_to_voice_seconds=total_s,
+        matched=bool(res["matched"]),
+        ocr_confidence=float(res["confidence"]),
+        matched_medication=matched_med["name"] if matched_med else None,
+        start_time=wall_start,
+        end_time=wall_end,
+    )
+
+    return {
+        "matched": bool(res["matched"]),
+        "confidence": res["confidence"],
+        "extracted_text": payload.extracted_text or "",
+        "matched_medication": matched_med,
+        "announcements": announcements,
+        "arabic_announcement": announcements[0]["text"] if announcements else "",
+        "capture_seconds": cap_s,
+        "ocr_seconds": ocr_s,
+        "speech_seconds": spch_s,
+        "button_to_voice_seconds": total_s,
+        "meets_5s_target": total_s <= config.MAX_AUDIO_RESPONSE_SECONDS,
+        "time_window": f"Start: {wall_start} to {wall_end}",
+        "image_data_url": payload.image_data_url or "",
+    }
 
 
 @app.post("/api/ocr-scan-camera")

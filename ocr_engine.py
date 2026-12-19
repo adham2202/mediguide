@@ -265,6 +265,7 @@ class MedicationOCREngine:
         paper_img = clahe.apply(gray)
 
         kept_items: List[Tuple[float, float, float, str, bool]] = []
+        ar_boxes: List[Tuple[float, float, float, float]] = []
 
         with self._ocr_lock:
             bi_reader = self._get_bilingual_reader()
@@ -278,7 +279,39 @@ class MedicationOCREngine:
                     yc = 0.5 * (b[1] + b[3])
                     bh = max(8.0, b[3] - b[1])
                     is_ar = bool(re.search(r"[\u0600-\u06FF]", txt))
-                    kept_items.append((xc, yc, bh, txt, is_ar))
+                    if is_ar:
+                        ar_boxes.append(b)
+                        kept_items.append((xc, yc, bh, txt, True))
+                    elif re.search(r"[0-9\u0660-\u0669]", txt) and not re.search(r"[A-Za-z]", txt):
+                        kept_items.append((xc, yc, bh, txt, False))
+
+            # Run dedicated English reader for sharp Latin names, dosages, and HH:MM colons
+            en_reader = self._get_reader()
+            if en_reader is not None:
+                for bbox, text, conf in en_reader.readtext(paper_img, detail=1):
+                    txt = (text or "").strip()
+                    if conf < 0.22 or not txt:
+                        continue
+                    b = self._box_bounds(bbox)
+                    # Skip false Latin detections overlapping an Arabic word bounding box
+                    overlaps_ar = False
+                    b_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+                    for ab in ar_boxes:
+                        ix1 = max(b[0], ab[0])
+                        iy1 = max(b[1], ab[1])
+                        ix2 = min(b[2], ab[2])
+                        iy2 = min(b[3], ab[3])
+                        if ix2 > ix1 and iy2 > iy1:
+                            inter = (ix2 - ix1) * (iy2 - iy1)
+                            if (inter / b_area) > 0.35:
+                                overlaps_ar = True
+                                break
+                    if overlaps_ar:
+                        continue
+                    xc = 0.5 * (b[0] + b[2])
+                    yc = 0.5 * (b[1] + b[3])
+                    bh = max(8.0, b[3] - b[1])
+                    kept_items.append((xc, yc, bh, txt, False))
 
         # Group tokens into top-to-bottom horizontal lines by vertical proximity
         kept_items.sort(key=lambda item: item[1])

@@ -1,10 +1,9 @@
 /**
  * ============================================================================
- * MediGuide - Phase 2 & 4: Caregiver Web App & Live OCR Verifier (app.js)
+ * MediGuide - Caregiver Web App & Automatic Paper/Box Scanner (app.js)
  * ============================================================================
  */
 
-// Uses relative /api on both http://127.0.0.1:8000 and Vercel deployments; falls back to localhost when opened via file://
 const API_BASE =
     window.location.protocol === "file:"
         ? "http://127.0.0.1:8000/api"
@@ -18,55 +17,46 @@ const refreshMedsBtn = document.getElementById("refreshMedsBtn");
 const refreshLogsBtn = document.getElementById("refreshLogsBtn");
 const cloudStatusText = document.getElementById("cloudStatusText");
 
-// Live OCR Verifier Elements (Laptop Camera / Pico W Pushbutton)
+// Live Camera Scanner Elements
 const scanCameraBtn = document.getElementById("scanCameraBtn");
 const ocrResultContainer = document.getElementById("ocrResultContainer");
 const ocrScannedImg = document.getElementById("ocrScannedImg");
 const ocrStatusBadge = document.getElementById("ocrStatusBadge");
 const ocrExtractedText = document.getElementById("ocrExtractedText");
-const ocrConfidenceScore = document.getElementById("ocrConfidenceScore");
 const ocrMatchedMed = document.getElementById("ocrMatchedMed");
 const ocrArabicVoice = document.getElementById("ocrArabicVoice");
 const ocrTimingInfo = document.getElementById("ocrTimingInfo");
-const ocrAllScoresList = document.getElementById("ocrAllScoresList");
 
-// Custom Trigger Key Elements & State
+// Trigger Key Elements & State
 const currentKeyBadge = document.getElementById("currentKeyBadge");
 const changeKeyBtn = document.getElementById("changeKeyBtn");
 const anyKeyModeBtn = document.getElementById("anyKeyModeBtn");
 
-// Load saved trigger key from localStorage (defaults to "Space" / " ")
 let triggerKeyCode = localStorage.getItem("mediguide_trigger_code") || "Space";
 let triggerKeyLabel = localStorage.getItem("mediguide_trigger_label") || "Space";
 let isWaitingForNewKey = false;
 let isScanningCamera = false;
 
 function updateTriggerKeyUI() {
-    if ( currentKeyBadge ) {
+    if (currentKeyBadge) {
         currentKeyBadge.textContent = triggerKeyLabel;
         currentKeyBadge.classList.remove("listening");
     }
-    if ( scanCameraBtn && !isScanningCamera ) {
-        scanCameraBtn.textContent = `Capture from Laptop Camera & Run OCR (or Press ${triggerKeyLabel})`;
+    if (scanCameraBtn && !isScanningCamera) {
+        scanCameraBtn.textContent = `Capture Camera & Scan (${triggerKeyLabel})`;
     }
 }
 updateTriggerKeyUI();
 
-/**
- * Click "Choose Any Key..." then press any key on the keyboard to bind it.
- */
 if (changeKeyBtn) {
     changeKeyBtn.addEventListener("click", () => {
         isWaitingForNewKey = true;
-        currentKeyBadge.textContent = "Press any key now...";
+        currentKeyBadge.textContent = "Press key...";
         currentKeyBadge.classList.add("listening");
         changeKeyBtn.blur();
     });
 }
 
-/**
- * Click "Use 'Any Key' Mode" so pressing ANY key on the keyboard captures.
- */
 if (anyKeyModeBtn) {
     anyKeyModeBtn.addEventListener("click", () => {
         isWaitingForNewKey = false;
@@ -79,39 +69,29 @@ if (anyKeyModeBtn) {
     });
 }
 
-/**
- * Global Keyboard Listener:
- *   1. If waiting to record a custom key, binds that key.
- *   2. If user is typing inside an <input> box, ignores shortcut so typing works normally.
- *   3. Otherwise, pressing the chosen key (or ANY key in "ANY_KEY" mode) triggers
- *      the Laptop Camera Capture & OCR immediately!
- */
 window.addEventListener("keydown", (event) => {
     const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : "";
     const isTypingInInput =
         activeTag === "input" || activeTag === "textarea" || activeTag === "select";
 
-    // Mode 1: Recording a new custom trigger key
     if (isWaitingForNewKey) {
         event.preventDefault();
         isWaitingForNewKey = false;
         triggerKeyCode = event.code || event.key;
-        triggerKeyLabel = event.code === "Space" ? "Space" : (event.key.length === 1 ? event.key.toUpperCase() : event.code);
+        triggerKeyLabel =
+            event.code === "Space"
+                ? "Space"
+                : event.key.length === 1
+                  ? event.key.toUpperCase()
+                  : event.code;
         localStorage.setItem("mediguide_trigger_code", triggerKeyCode);
         localStorage.setItem("mediguide_trigger_label", triggerKeyLabel);
         updateTriggerKeyUI();
         return;
     }
 
-    // Do not fire camera capture while user is typing in the form inputs
-    if (isTypingInInput) {
-        return;
-    }
-
-    // Ignore pure modifier keys when in ANY_KEY mode
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
-        return;
-    }
+    if (isTypingInInput) return;
+    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
 
     const matchedKey =
         triggerKeyCode === "ANY_KEY" ||
@@ -125,7 +105,7 @@ window.addEventListener("keydown", (event) => {
 });
 
 /**
- * Fetches all registered medications from the Cloud Database API.
+ * Registered Medications Table
  */
 let loadedMedications = [];
 
@@ -134,7 +114,7 @@ async function loadMedications() {
         const response = await fetch(`${API_BASE}/medications`);
         const data = await response.json();
 
-        if (data.mode) {
+        if (data.mode && cloudStatusText && !cloudStatusText.dataset.hwActive) {
             cloudStatusText.textContent = data.mode;
         }
 
@@ -143,7 +123,7 @@ async function loadMedications() {
         if (meds.length === 0) {
             medicationsTableBody.innerHTML = `
                 <tr>
-                    <td colspan="4" class="empty-row">No medications registered yet. Add one on the left.</td>
+                    <td colspan="4" class="empty-row">No medications registered</td>
                 </tr>
             `;
             return;
@@ -155,18 +135,12 @@ async function loadMedications() {
                 <tr>
                     <td><strong>${escapeHtml(med.name)}</strong></td>
                     <td dir="rtl">${escapeHtml(med.arabic_name || med.name)}</td>
-                    <td><code>${escapeHtml(med.scheduled_time)}</code></td>
+                    <td><span class="time-chip">${escapeHtml(med.scheduled_time)}</span></td>
                     <td>
                         <div class="action-btn-group">
-                            <button class="btn-secondary" onclick="openEditMedicationModal(${med.id})" title="Edit medicine name, Arabic name, time, or notes">
-                                Edit
-                            </button>
-                            <button class="btn-secondary" onclick="testMedicationReminder(${med.id})" title="Test reminder alert &amp; laptop voice now">
-                                Remind
-                            </button>
-                            <button class="btn-danger" onclick="deleteMedication(${med.id})">
-                                Delete
-                            </button>
+                            <button class="btn-secondary" onclick="openEditMedicationModal(${med.id})">Edit</button>
+                            <button class="btn-secondary" onclick="testMedicationReminder(${med.id})">Remind</button>
+                            <button class="btn-danger" onclick="deleteMedication(${med.id})">Delete</button>
                         </div>
                     </td>
                 </tr>
@@ -177,14 +151,14 @@ async function loadMedications() {
         console.error("Failed to load medications:", err);
         medicationsTableBody.innerHTML = `
             <tr>
-                <td colspan="4" class="empty-row">Error connecting to MediGuide Cloud API.</td>
+                <td colspan="4" class="empty-row">Connection error</td>
             </tr>
         `;
     }
 }
 
 /**
- * Edit Medication Modal logic
+ * Edit Medication Modal
  */
 const editMedModal = document.getElementById("editMedModal");
 const editMedicationForm = document.getElementById("editMedicationForm");
@@ -193,12 +167,8 @@ const cancelEditBtn = document.getElementById("cancelEditBtn");
 const editFormFeedback = document.getElementById("editFormFeedback");
 
 function closeEditMedicationModal() {
-    if (editMedModal) {
-        editMedModal.style.display = "none";
-    }
-    if (editFormFeedback) {
-        editFormFeedback.textContent = "";
-    }
+    if (editMedModal) editMedModal.style.display = "none";
+    if (editFormFeedback) editFormFeedback.textContent = "";
 }
 
 function openEditMedicationModal(id) {
@@ -232,8 +202,8 @@ if (editMedicationForm) {
             scheduled_time: document.getElementById("editMedTime").value.trim(),
             notes: document.getElementById("editMedNotes").value.trim(),
         };
-        editFormFeedback.textContent = "Saving changes...";
-        editFormFeedback.style.color = "#0f52ba";
+        editFormFeedback.textContent = "Saving...";
+        editFormFeedback.style.color = "#0b6b6e";
         try {
             const resp = await fetch(`${API_BASE}/medications/${id}`, {
                 method: "PUT",
@@ -241,21 +211,19 @@ if (editMedicationForm) {
                 body: JSON.stringify(payload),
             });
             const data = await resp.json();
-            if (!resp.ok) {
-                throw new Error(data.detail || "Failed to update medication.");
-            }
+            if (!resp.ok) throw new Error(data.detail || "Update failed.");
             closeEditMedicationModal();
             await loadMedications();
-            loadProjectMetrics(false);
+            loadProjectMetrics();
         } catch (err) {
-            editFormFeedback.textContent = `Error: ${err.message}`;
-            editFormFeedback.style.color = "#b42318";
+            editFormFeedback.textContent = err.message;
+            editFormFeedback.style.color = "#991b1b";
         }
     });
 }
 
 /**
- * Fetches response classification logs from the Cloud Database API.
+ * Response Classification Logs (Zero OCR Score)
  */
 async function loadResponseLogs() {
     try {
@@ -266,7 +234,7 @@ async function loadResponseLogs() {
         if (logs.length === 0) {
             logsTableBody.innerHTML = `
                 <tr>
-                    <td colspan="6" class="empty-row">No user responses logged yet.</td>
+                    <td colspan="5" class="empty-row">No logs yet</td>
                 </tr>
             `;
             return;
@@ -294,18 +262,12 @@ async function loadResponseLogs() {
                         ? `${Number(log.delay_minutes).toFixed(1)} min`
                         : "—";
 
-                const ocrDisplay =
-                    log.ocr_confidence && Number(log.ocr_confidence) > 0
-                        ? `${Number(log.ocr_confidence).toFixed(1)}%`
-                        : "—";
-
                 return `
                     <tr>
                         <td><strong>${escapeHtml(log.medication_name)}</strong></td>
-                        <td><code>${escapeHtml(log.scheduled_time)}</code></td>
+                        <td><span class="time-chip">${escapeHtml(log.scheduled_time)}</span></td>
                         <td>${respondedDisplay}</td>
                         <td>${delayDisplay}</td>
-                        <td>${ocrDisplay}</td>
                         <td><span class="badge ${badgeClass}">${escapeHtml(log.classification)}</span></td>
                     </tr>
                 `;
@@ -317,25 +279,39 @@ async function loadResponseLogs() {
 }
 
 /**
- * Renders the detailed OCR inspection result in Section 3.
+ * Browser Web Speech Synthesis fallback (for Cloud / Browser Camera scans)
+ */
+function speakAnnouncementsInBrowser(announcements) {
+    if (!("speechSynthesis" in window) || !announcements || !announcements.length) return;
+    try {
+        window.speechSynthesis.cancel();
+        const langMap = { ar: "ar-SA", en: "en-US", fr: "fr-FR", es: "es-ES", de: "de-DE" };
+        for (const item of announcements) {
+            const utter = new SpeechSynthesisUtterance(item.text);
+            utter.lang = langMap[item.code] || item.code || "ar-SA";
+            window.speechSynthesis.speak(utter);
+        }
+    } catch (_) {}
+}
+
+/**
+ * Render Live Medication Box Scan Result (Zero OCR Scores)
  */
 function renderOcrResult(result) {
     ocrResultContainer.style.display = "block";
-    ocrScannedImg.src = result.image_data_url || "";
-    ocrExtractedText.textContent =
-        result.extracted_text || "(No legible text detected in frame)";
-    ocrConfidenceScore.innerHTML = `<strong>${Number(result.confidence).toFixed(2)}%</strong>`;
+    if (result.image_data_url) {
+        ocrScannedImg.src = result.image_data_url;
+    }
+    ocrExtractedText.textContent = result.extracted_text || "No text detected";
 
     if (result.matched && result.matched_medication) {
-        ocrStatusBadge.textContent = `VERIFIED MATCH (Confidence ${result.confidence}% >= 80.0% Threshold)`;
-        ocrStatusBadge.style.backgroundColor = "#e6f6ec";
-        ocrStatusBadge.style.color = "#0d6832";
-        ocrMatchedMed.innerHTML = `<strong>${escapeHtml(result.matched_medication.name)}</strong> (${escapeHtml(result.matched_medication.arabic_name)}) @ <code>${escapeHtml(result.matched_medication.scheduled_time)}</code>`;
+        ocrStatusBadge.textContent = "Verified Medication Match";
+        ocrStatusBadge.className = "ocr-status-banner status-verified";
+        ocrMatchedMed.innerHTML = `<strong>${escapeHtml(result.matched_medication.name)}</strong> (${escapeHtml(result.matched_medication.arabic_name)}) · <span class="time-chip">${escapeHtml(result.matched_medication.scheduled_time)}</span>`;
     } else {
-        ocrStatusBadge.textContent = `UNCERTAIN / REJECTED (Highest Score ${result.confidence}% < 80.0% Threshold) — User Asked to Retry`;
-        ocrStatusBadge.style.backgroundColor = "#fde8e8";
-        ocrStatusBadge.style.color = "#b42318";
-        ocrMatchedMed.textContent = "None (Safety Guardrail blocked unverified announcement)";
+        ocrStatusBadge.textContent = "Medication Not Recognized — Please Try Again";
+        ocrStatusBadge.className = "ocr-status-banner status-rejected";
+        ocrMatchedMed.textContent = "Not matched";
     }
 
     const anns = result.announcements || [];
@@ -349,54 +325,186 @@ function renderOcrResult(result) {
     } else {
         ocrArabicVoice.textContent = result.arabic_announcement || "";
     }
+
     if (result.button_to_voice_seconds !== undefined) {
-        const targetText = result.meets_5s_target ? "✅ ≤ 5.0s Target" : "⚠️ > 5.0s";
-        const winText = result.time_window
-            ? `${result.time_window} | `
-            : "";
+        const winText = result.time_window ? `${result.time_window} · ` : "";
         ocrTimingInfo.textContent =
-            `${winText}Elapsed: ${result.button_to_voice_seconds}s ` +
-            `(Camera: ${result.capture_seconds || 0}s | OCR: ${result.ocr_seconds}s | Voice: ${result.speech_seconds}s) [${targetText}]`;
+            `${winText}${result.button_to_voice_seconds}s ` +
+            `(Camera ${result.capture_seconds || 0}s · OCR ${result.ocr_seconds}s · Voice ${result.speech_seconds}s)`;
     } else {
-        ocrTimingInfo.textContent = `OCR Extraction: ${result.ocr_seconds}s | Total End-to-End: ${result.total_seconds}s`;
+        ocrTimingInfo.textContent = `${result.total_seconds || 0}s`;
     }
 
-    const allScores = result.all_scores || [];
-    ocrAllScoresList.innerHTML = allScores
-        .map(
-            (item) =>
-                `<li><strong>${escapeHtml(item.name)}</strong>: <code>${Number(item.score).toFixed(2)}%</code> ${
-                    item.score >= 80 ? "✅ (>= 80%)" : "❌ (< 80%)"
-                }</li>`
-        )
-        .join("");
-
     loadResponseLogs();
-    loadProjectMetrics(false);
+    loadProjectMetrics();
 }
 
 /**
- * Option A: Capture live frame from Laptop Camera and run EasyOCR
+ * Lazy-loaded Browser OCR Engine (Tesseract.js CDN) for Cloud & Browser-Webcam fallback
+ */
+let tesseractPromise = null;
+function loadBrowserOcrScript() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (tesseractPromise) return tesseractPromise;
+    tesseractPromise = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+        s.onload = () => resolve(window.Tesseract);
+        s.onerror = () => reject(new Error("Could not load browser OCR engine."));
+        document.head.appendChild(s);
+    });
+    return tesseractPromise;
+}
+
+async function runBrowserOcrOnDataUrl(dataUrl) {
+    const t0 = performance.now();
+    const Tesseract = await loadBrowserOcrScript();
+    const res = await Tesseract.recognize(dataUrl, "eng+ara");
+    const ocrSeconds = Number(((performance.now() - t0) / 1000).toFixed(3));
+    const fullText = (res && res.data && res.data.text) ? res.data.text : "";
+    const lines = fullText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+    return { fullText, lines, ocrSeconds };
+}
+
+function nowWallClock() {
+    const d = new Date();
+    return [d.getHours(), d.getMinutes(), d.getSeconds()]
+        .map((n) => String(n).padStart(2, "0"))
+        .join(":");
+}
+
+/**
+ * Browser Camera Modal (`getUserMedia`) for Cloud / Busy-OpenCV fallback
+ */
+const browserCameraModal = document.getElementById("browserCameraModal");
+const browserCamVideo = document.getElementById("browserCamVideo");
+const browserCamTitle = document.getElementById("browserCamTitle");
+const browserCamStatus = document.getElementById("browserCamStatus");
+const snapBrowserCamBtn = document.getElementById("snapBrowserCamBtn");
+const closeBrowserCamBtn = document.getElementById("closeBrowserCamBtn");
+const cancelBrowserCamBtn = document.getElementById("cancelBrowserCamBtn");
+let activeMediaStream = null;
+let browserCamMode = null; // "paper" | "box"
+
+function closeBrowserCameraModal() {
+    if (activeMediaStream) {
+        activeMediaStream.getTracks().forEach((t) => t.stop());
+        activeMediaStream = null;
+    }
+    if (browserCamVideo) browserCamVideo.srcObject = null;
+    if (browserCameraModal) browserCameraModal.style.display = "none";
+    if (browserCamStatus) browserCamStatus.textContent = "";
+    browserCamMode = null;
+}
+
+if (closeBrowserCamBtn) closeBrowserCamBtn.addEventListener("click", closeBrowserCameraModal);
+if (cancelBrowserCamBtn) cancelBrowserCamBtn.addEventListener("click", closeBrowserCameraModal);
+
+async function openBrowserCameraModal(mode) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Camera access is not supported in this browser.");
+    }
+    browserCamMode = mode;
+    browserCamTitle.textContent = mode === "paper" ? "Scan Paper Schedule" : "Scan Medication Box";
+    browserCamStatus.textContent = "";
+    snapBrowserCamBtn.disabled = false;
+    snapBrowserCamBtn.textContent = "Capture & Scan";
+    browserCameraModal.style.display = "flex";
+    activeMediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+    });
+    browserCamVideo.srcObject = activeMediaStream;
+}
+
+if (snapBrowserCamBtn) {
+    snapBrowserCamBtn.addEventListener("click", async () => {
+        if (!browserCamVideo || !browserCamMode) return;
+        const mode = browserCamMode;
+        const startWall = nowWallClock();
+        const tCap = performance.now();
+
+        const canvas = document.createElement("canvas");
+        canvas.width = browserCamVideo.videoWidth || 960;
+        canvas.height = browserCamVideo.videoHeight || 540;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(browserCamVideo, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+        const capSeconds = Number(((performance.now() - tCap) / 1000).toFixed(3));
+
+        snapBrowserCamBtn.disabled = true;
+        snapBrowserCamBtn.textContent = "Reading Text...";
+        browserCamStatus.textContent = "Running bilingual OCR...";
+        browserCamStatus.style.color = "#0b6b6e";
+
+        try {
+            const { fullText, lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
+            if (mode === "paper") {
+                const resp = await fetch(`${API_BASE}/schedule-parse-text`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        lines,
+                        image_data_url: dataUrl,
+                        capture_seconds: capSeconds,
+                        ocr_seconds: ocrSeconds,
+                        start_time: startWall,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok) throw new Error(data.detail || "Paper parse failed.");
+                closeBrowserCameraModal();
+                await renderPaperScanResponse(data);
+            } else {
+                const resp = await fetch(`${API_BASE}/ocr-match-text`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        extracted_text: fullText,
+                        image_data_url: dataUrl,
+                        capture_seconds: capSeconds,
+                        ocr_seconds: ocrSeconds,
+                        start_time: startWall,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok) throw new Error(data.detail || "Box verification failed.");
+                closeBrowserCameraModal();
+                renderOcrResult(data);
+                speakAnnouncementsInBrowser(data.announcements);
+            }
+        } catch (err) {
+            browserCamStatus.textContent = err.message;
+            browserCamStatus.style.color = "#991b1b";
+            snapBrowserCamBtn.disabled = false;
+            snapBrowserCamBtn.textContent = "Capture & Scan";
+        }
+    });
+}
+
+/**
+ * Live Box Camera Scan (Local Python OpenCV+EasyOCR first, Browser Camera fallback on Cloud)
  */
 async function triggerCameraCapture() {
-    if (isScanningCamera) {
-        return;
-    }
+    if (isScanningCamera) return;
     isScanningCamera = true;
     scanCameraBtn.disabled = true;
-    scanCameraBtn.textContent = "Capturing from Camera & Running EasyOCR...";
+    scanCameraBtn.textContent = "Scanning...";
     scanCameraBtn.blur();
     try {
-        const resp = await fetch(`${API_BASE}/ocr-scan-camera`, {
-            method: "POST",
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-            throw new Error(data.detail || "Camera scan failed.");
+        const resp = await fetch(`${API_BASE}/ocr-scan-camera`, { method: "POST" });
+        if (resp.status === 501 || resp.status === 500) {
+            await openBrowserCameraModal("box");
+            return;
         }
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Camera scan failed.");
         renderOcrResult(data);
     } catch (err) {
-        alert(`Camera OCR Error: ${err.message}`);
+        alert(`Scan Error: ${err.message}`);
     } finally {
         isScanningCamera = false;
         scanCameraBtn.disabled = false;
@@ -407,155 +515,159 @@ async function triggerCameraCapture() {
 scanCameraBtn.addEventListener("click", triggerCameraCapture);
 
 /**
- * Paper / Prescription Schedule Scanner (English & Arabic Auto-Capture)
+ * Paper / Prescription Scanner -> Automatic Database Fill
  */
 const scanPaperCameraBtn = document.getElementById("scanPaperCameraBtn");
-const scanPaperUploadBtn = document.getElementById("scanPaperUploadBtn");
+const scanPaperUploadTriggerBtn = document.getElementById("scanPaperUploadTriggerBtn");
 const paperImageInput = document.getElementById("paperImageInput");
-const paperAutoSaveCheckbox = document.getElementById("paperAutoSaveCheckbox");
 const paperScanFeedback = document.getElementById("paperScanFeedback");
 const paperScanResultBox = document.getElementById("paperScanResultBox");
 const paperScanPreviewImg = document.getElementById("paperScanPreviewImg");
 const paperScanEntriesList = document.getElementById("paperScanEntriesList");
-const paperRawText = document.getElementById("paperRawText");
-let lastPaperEntries = [];
 
-function fillMedicationFormFromEntry(idx) {
-    const item = lastPaperEntries[idx];
-    if (!item) return;
-    document.getElementById("medName").value = item.name || "";
-    document.getElementById("medArabicName").value = item.arabic_name || "";
-    if (item.scheduled_time) {
-        document.getElementById("medTime").value = item.scheduled_time;
-    }
-    document.getElementById("medNotes").value = item.notes || "Scanned from paper";
-    document.getElementById("medName").focus();
-}
-
-function renderPaperScanResponse(data) {
+async function renderPaperScanResponse(data) {
     if (!paperScanResultBox) return;
-    paperScanResultBox.style.display = "block";
-    paperScanPreviewImg.src = data.image_data_url || "";
-    paperRawText.textContent = data.extracted_text || "(No text detected)";
-    lastPaperEntries = data.entries || [];
+    if (data.image_data_url) {
+        paperScanPreviewImg.src = data.image_data_url;
+        paperScanResultBox.style.display = "block";
+    }
+    const entries = data.entries || [];
 
-    if (!lastPaperEntries.length) {
-        paperScanFeedback.textContent = "Could not detect a medication name on the paper. Try holding the paper closer with clear lighting.";
-        paperScanFeedback.style.color = "#b42318";
+    if (!entries.length) {
+        paperScanFeedback.textContent = "No medication text detected — hold paper closer in clear light.";
+        paperScanFeedback.style.color = "#991b1b";
         paperScanEntriesList.innerHTML = "";
         return;
     }
 
-    paperScanEntriesList.innerHTML = lastPaperEntries
-        .map((e, idx) => {
-            const statusBadge = e.saved
-                ? `<span class="badge badge-ontime">✅ Saved (#${e.id})</span>`
-                : `<button type="button" class="btn-secondary" onclick="fillMedicationFormFromEntry(${idx})">Use in Form</button>`;
-            const timeEn = e.time_en ? `${escapeHtml(e.time_en)} (${escapeHtml(e.scheduled_time)})` : "<em>Not found — pick time below</em>";
-            const timeAr = e.time_ar ? escapeHtml(e.time_ar) : "—";
+    paperScanResultBox.style.display = "block";
+    paperScanEntriesList.innerHTML = entries
+        .map((e) => {
+            const badge = e.saved
+                ? `<span class="badge badge-ontime">Saved to Database</span>`
+                : `<span class="badge badge-late">Captured</span>`;
             return `
                 <div class="paper-entry-card">
                     <div class="paper-entry-row">
-                        <span><strong>EN Name:</strong> ${escapeHtml(e.name)}</span>
-                        ${statusBadge}
-                    </div>
-                    <div class="paper-entry-row" dir="rtl">
-                        <span><strong>الاسم بالعربية:</strong> ${escapeHtml(e.arabic_name)}</span>
+                        <strong>${escapeHtml(e.name)}</strong>
+                        ${badge}
                     </div>
                     <div class="paper-entry-row">
-                        <span><strong>EN Time:</strong> <code>${timeEn}</code></span>
-                    </div>
-                    <div class="paper-entry-row" dir="rtl">
-                        <span><strong>الموعد بالعربية:</strong> ${timeAr}</span>
+                        <span dir="rtl">${escapeHtml(e.arabic_name)}</span>
+                        <span class="time-chip">${escapeHtml(e.scheduled_time || "09:00")}</span>
                     </div>
                 </div>`;
         })
         .join("");
 
-    // Populate the form automatically if auto-save was off or if time was missing
-    const firstUnsaved = lastPaperEntries.findIndex((e) => !e.saved);
-    if (firstUnsaved !== -1) {
-        fillMedicationFormFromEntry(firstUnsaved);
+    // Populate form inputs with latest captured entry for instant visibility & refresh database table
+    const latest = entries[0];
+    if (latest) {
+        document.getElementById("medName").value = latest.name || "";
+        document.getElementById("medArabicName").value = latest.arabic_name || "";
+        document.getElementById("medTime").value = latest.scheduled_time || "09:00";
+        document.getElementById("medNotes").value = latest.notes || "";
     }
 
-    if (data.saved_count > 0) {
-        paperScanFeedback.textContent = `Captured & saved ${data.saved_count} medication schedule(s) (${data.time_window || ""})!`;
-        paperScanFeedback.style.color = "#0d6832";
-        loadMedications();
-        loadProjectMetrics(false);
-    } else {
-        paperScanFeedback.textContent = "Captured medication from paper — review/select time below and click Save.";
-        paperScanFeedback.style.color = "#0f52ba";
-    }
+    paperScanFeedback.textContent = `Automatically added ${data.saved_count || entries.length} medication(s) to database.`;
+    paperScanFeedback.style.color = "#065f46";
+    await loadMedications();
+    loadProjectMetrics();
 }
 
 if (scanPaperCameraBtn) {
     scanPaperCameraBtn.addEventListener("click", async () => {
-        const autoSave = paperAutoSaveCheckbox ? paperAutoSaveCheckbox.checked : true;
         scanPaperCameraBtn.disabled = true;
-        scanPaperCameraBtn.textContent = "📷 Capturing Paper & Reading English + Arabic...";
-        paperScanFeedback.textContent = "Scanning paper from Laptop Camera...";
-        paperScanFeedback.style.color = "#0f52ba";
+        paperScanFeedback.textContent = "Scanning paper...";
+        paperScanFeedback.style.color = "#0b6b6e";
         try {
-            const resp = await fetch(`${API_BASE}/schedule-scan-camera?auto_save=${autoSave}`, {
+            const resp = await fetch(`${API_BASE}/schedule-scan-camera?auto_save=true`, {
                 method: "POST",
             });
-            const data = await resp.json();
-            if (!resp.ok) {
-                throw new Error(data.detail || "Camera paper scan failed.");
+            if (resp.status === 501 || resp.status === 500) {
+                await openBrowserCameraModal("paper");
+                return;
             }
-            renderPaperScanResponse(data);
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || "Paper scan failed.");
+            await renderPaperScanResponse(data);
         } catch (err) {
-            paperScanFeedback.textContent = `Error: ${err.message}`;
-            paperScanFeedback.style.color = "#b42318";
+            paperScanFeedback.textContent = err.message;
+            paperScanFeedback.style.color = "#991b1b";
         } finally {
             scanPaperCameraBtn.disabled = false;
-            scanPaperCameraBtn.textContent = "📷 Scan Paper with Laptop Camera";
         }
     });
 }
 
-if (scanPaperUploadBtn) {
-    scanPaperUploadBtn.addEventListener("click", async () => {
-        if (!paperImageInput || !paperImageInput.files || paperImageInput.files.length === 0) {
-            alert("Please choose an image of a prescription or schedule paper first.");
-            return;
-        }
-        const autoSave = paperAutoSaveCheckbox ? paperAutoSaveCheckbox.checked : true;
-        const formData = new FormData();
-        formData.append("file", paperImageInput.files[0]);
+if (scanPaperUploadTriggerBtn && paperImageInput) {
+    scanPaperUploadTriggerBtn.addEventListener("click", () => {
+        paperImageInput.value = "";
+        paperImageInput.click();
+    });
 
-        scanPaperUploadBtn.disabled = true;
-        scanPaperUploadBtn.textContent = "Scanning Paper...";
-        paperScanFeedback.textContent = "Extracting English & Arabic medicine + time...";
-        paperScanFeedback.style.color = "#0f52ba";
+    paperImageInput.addEventListener("change", async () => {
+        if (!paperImageInput.files || paperImageInput.files.length === 0) return;
+        const file = paperImageInput.files[0];
+        const formData = new FormData();
+        formData.append("file", file);
+
+        scanPaperUploadTriggerBtn.disabled = true;
+        paperScanFeedback.textContent = "Extracting & saving to database...";
+        paperScanFeedback.style.color = "#0b6b6e";
+
         try {
-            const resp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=${autoSave}`, {
+            const resp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=true`, {
                 method: "POST",
                 body: formData,
             });
-            const data = await resp.json();
-            if (!resp.ok) {
-                throw new Error(data.detail || "Uploaded paper scan failed.");
+
+            if (resp.status === 501) {
+                // Cloud mode: run in-browser bilingual OCR on the selected file and auto-save!
+                const startWall = nowWallClock();
+                const dataUrl = await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(reader.result);
+                    reader.onerror = () => reject(new Error("Could not read image file."));
+                    reader.readAsDataURL(file);
+                });
+                const { lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
+                const parseResp = await fetch(`${API_BASE}/schedule-parse-text`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        lines,
+                        image_data_url: dataUrl,
+                        capture_seconds: 0.02,
+                        ocr_seconds: ocrSeconds,
+                        start_time: startWall,
+                    }),
+                });
+                const parseData = await parseResp.json();
+                if (!parseResp.ok) throw new Error(parseData.detail || "Paper parse failed.");
+                await renderPaperScanResponse(parseData);
+                return;
             }
-            renderPaperScanResponse(data);
+
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.detail || "Paper upload failed.");
+            await renderPaperScanResponse(data);
         } catch (err) {
-            paperScanFeedback.textContent = `Error: ${err.message}`;
-            paperScanFeedback.style.color = "#b42318";
+            paperScanFeedback.textContent = err.message;
+            paperScanFeedback.style.color = "#991b1b";
         } finally {
-            scanPaperUploadBtn.disabled = false;
-            scanPaperUploadBtn.textContent = "🖼️ Scan Uploaded Paper";
+            scanPaperUploadTriggerBtn.disabled = false;
         }
     });
 }
 
 /**
- * Handles Caregiver Form Submission to register a new medication.
+ * Manual Medication Form Submit
  */
 medicationForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    formFeedback.textContent = "Saving to Cloud Database...";
-    formFeedback.style.color = "#0f52ba";
+    formFeedback.textContent = "Saving...";
+    formFeedback.style.color = "#0b6b6e";
 
     const payload = {
         name: document.getElementById("medName").value.trim(),
@@ -573,22 +685,19 @@ medicationForm.addEventListener("submit", async (event) => {
 
         if (!response.ok) {
             const errData = await response.json();
-            throw new Error(errData.detail || "Failed to register medication.");
+            throw new Error(errData.detail || "Save failed.");
         }
 
-        formFeedback.textContent = `Saved "${payload.name}" (${payload.scheduled_time}) successfully!`;
-        formFeedback.style.color = "#0d6832";
+        formFeedback.textContent = `Saved "${payload.name}" (${payload.scheduled_time}).`;
+        formFeedback.style.color = "#065f46";
         medicationForm.reset();
         await loadMedications();
     } catch (err) {
-        formFeedback.textContent = `Error: ${err.message}`;
-        formFeedback.style.color = "#b42318";
+        formFeedback.textContent = err.message;
+        formFeedback.style.color = "#991b1b";
     }
 });
 
-/**
- * Deletes a medication schedule by ID.
- */
 async function deleteMedication(id) {
     try {
         await fetch(`${API_BASE}/medications/${id}`, { method: "DELETE" });
@@ -598,9 +707,6 @@ async function deleteMedication(id) {
     }
 }
 
-/**
- * Escapes HTML special characters to prevent XSS injection.
- */
 function escapeHtml(str) {
     return String(str || "")
         .replace(/&/g, "&amp;")
@@ -613,13 +719,9 @@ refreshMedsBtn.addEventListener("click", loadMedications);
 refreshLogsBtn.addEventListener("click", loadResponseLogs);
 
 /**
- * Voice language selector
- *   - Ticking a language appends it to `selectedLangs` (speaking order).
- *   - Unticking removes it.
- *   - "Save Languages" sends the ordered list to the server.
+ * Voice Languages Selector
  */
 const langCheckboxList = document.getElementById("langCheckboxList");
-const langOrderText = document.getElementById("langOrderText");
 const saveLangBtn = document.getElementById("saveLangBtn");
 const langFeedback = document.getElementById("langFeedback");
 let availableLangs = [];
@@ -633,17 +735,11 @@ function renderLanguages() {
             return `
                 <label class="lang-option ${checked ? "checked" : ""}">
                     <input type="checkbox" data-code="${l.code}" ${checked ? "checked" : ""} />
-                    <span>${escapeHtml(l.label)} <small>(${escapeHtml(l.native)})</small></span>
+                    <span>${escapeHtml(l.label)} <span class="lang-native">(${escapeHtml(l.native)})</span></span>
                     ${checked ? `<span class="order-num">${idx + 1}</span>` : ""}
                 </label>`;
         })
         .join("");
-
-    langOrderText.textContent = selectedLangs.length
-        ? selectedLangs
-              .map((c) => (availableLangs.find((l) => l.code === c) || {}).label || c)
-              .join(" → ")
-        : "None selected";
 
     langCheckboxList.querySelectorAll("input[type=checkbox]").forEach((cb) => {
         cb.addEventListener("change", () => {
@@ -653,8 +749,8 @@ function renderLanguages() {
             } else {
                 selectedLangs = selectedLangs.filter((c) => c !== code);
             }
-            langFeedback.textContent = "Unsaved changes — click Save Languages.";
-            langFeedback.style.color = "#9c5400";
+            langFeedback.textContent = "Click Save Languages to apply.";
+            langFeedback.style.color = "#854d0e";
             renderLanguages();
         });
     });
@@ -667,15 +763,15 @@ async function loadLanguages() {
         availableLangs = data.available || [];
         selectedLangs = data.selected || [];
         renderLanguages();
-    } catch (err) {
-        langCheckboxList.textContent = "Could not load languages from the server.";
+    } catch (_) {
+        langCheckboxList.textContent = "Unavailable";
     }
 }
 
 saveLangBtn.addEventListener("click", async () => {
     if (selectedLangs.length === 0) {
-        langFeedback.textContent = "Please select at least one language.";
-        langFeedback.style.color = "#b42318";
+        langFeedback.textContent = "Select at least one language.";
+        langFeedback.style.color = "#991b1b";
         return;
     }
     try {
@@ -688,17 +784,19 @@ saveLangBtn.addEventListener("click", async () => {
         if (!resp.ok) throw new Error(data.detail || "Save failed");
         selectedLangs = data.selected;
         renderLanguages();
-        langFeedback.textContent = "Saved! The next scan will be spoken in these languages.";
-        langFeedback.style.color = "#0d6832";
+        langFeedback.textContent = "Languages saved.";
+        langFeedback.style.color = "#065f46";
     } catch (err) {
-        langFeedback.textContent = `Error: ${err.message}`;
-        langFeedback.style.color = "#b42318";
+        langFeedback.textContent = err.message;
+        langFeedback.style.color = "#991b1b";
     }
 });
 
 loadLanguages();
 
-// Section 5: Time Response & Time Drift
+/**
+ * Section 5: Time Response & Time Drift (Zero OCR Scores)
+ */
 const resetTelemetryBtn = document.getElementById("resetTelemetryBtn");
 const refreshMetricsBtn = document.getElementById("refreshMetricsBtn");
 const telemetryTableBody = document.getElementById("telemetryTableBody");
@@ -713,57 +811,55 @@ function renderProjectMetrics(data) {
 
     if (m1.total_scans > 0 && m1.latest_seconds !== null) {
         m1Value.textContent = `${m1.latest_seconds}s`;
-        m1Value.style.color = m1.latest_seconds <= m1.target_seconds ? "#047857" : "#b45309";
-        const winStr = m1.latest_window_str || `Start: ${m1.latest_start_time || "--:--:--"} to ${m1.latest_end_time || "--:--:--"}`;
+        m1Value.style.color = m1.latest_seconds <= m1.target_seconds ? "#0b6b6e" : "#b45309";
+        const winStr =
+            m1.latest_window_str ||
+            `Start: ${m1.latest_start_time || "--:--:--"} to ${m1.latest_end_time || "--:--:--"}`;
         m1Sub.innerHTML =
-            `<span class="timing-window-pill">${escapeHtml(winStr)}</span><br>` +
-            `Avg: <strong>${m1.average_seconds}s</strong> | Min: ${m1.min_seconds}s (${m1.within_target_pct}% ≤ ${m1.target_seconds}s, n=${m1.total_scans})<br>` +
-            `Cam: ${m1.avg_capture_seconds}s | OCR: ${m1.avg_ocr_seconds}s | Voice: ${m1.avg_speech_seconds}s`;
+            `<span class="timing-window-pill">${escapeHtml(winStr)}</span>` +
+            `<div class="telemetry-stats-line">Avg <strong>${m1.average_seconds}s</strong> · Min ${m1.min_seconds}s · Cam ${m1.avg_capture_seconds}s · OCR ${m1.avg_ocr_seconds}s · Voice ${m1.avg_speech_seconds}s</div>`;
     } else {
         m1Value.textContent = "Ready";
-        m1Value.style.color = "#047857";
-        m1Sub.innerHTML =
-            `<span class="timing-window-pill">Start: --:--:-- to --:--:--</span><br>` +
-            `Awaiting scan trigger (Target: ≤ ${m1.target_seconds || 5.0}s)`;
+        m1Value.style.color = "#0b6b6e";
+        m1Sub.innerHTML = `<span class="timing-window-pill">Start: --:--:-- to --:--:--</span>`;
     }
 
     const driftSec = m2.measured_reminder_drift_seconds ?? 0;
     const driftMin = m2.measured_reminder_drift_minutes ?? 0;
     const remWin = m2.reminder_window_str || "Start: --:--:00 to --:--:--";
     m2Value.textContent = `±${driftMin} min (${driftSec}s)`;
-    m2Value.style.color = m2.meets_reminder_requirement !== false ? "#047857" : "#dc2626";
-    const adhLine =
-        m2.on_time_adherence_pct !== null && m2.on_time_adherence_pct !== undefined
-            ? `Adherence: <strong>${m2.on_time_adherence_pct}%</strong> (On-Time: ${m2.on_time_count}, Late: ${m2.late_count})`
-            : `Target: ≤ ±${m2.reminder_tolerance_minutes ?? 1.0} min (±60s)`;
-    m2Sub.innerHTML =
-        `<span class="timing-window-pill">${escapeHtml(remWin)}</span><br>` +
-        `${escapeHtml(m2.reminder_source || "Schedule Drift")} ≤ ±${m2.reminder_tolerance_minutes ?? 1.0} min<br>${adhLine}`;
+    m2Value.style.color = m2.meets_reminder_requirement !== false ? "#0b6b6e" : "#991b1b";
+    m2Sub.innerHTML = `<span class="timing-window-pill">${escapeHtml(remWin)}</span>`;
 
     if (telemetryTableBody) {
         const scans = m1.recent_scans || [];
         if (!scans.length) {
             telemetryTableBody.innerHTML = `
                 <tr>
-                    <td colspan="6" class="empty-row">No scan timings recorded yet. Press the Pico W button or scan a box above.</td>
+                    <td colspan="6" class="empty-row">No timings recorded</td>
                 </tr>`;
         } else {
             telemetryTableBody.innerHTML = scans
                 .map((s) => {
-                    const win = s.time_window || `Start: ${s.start_time || "--:--:--"} to ${s.end_time || "--:--:--"}`;
+                    const win =
+                        s.time_window ||
+                        `Start: ${s.start_time || "--:--:--"} to ${s.end_time || "--:--:--"}`;
                     const dur = Number(s.button_to_voice_seconds || 0).toFixed(3);
-                    const badgeCls = Number(s.button_to_voice_seconds) <= (m1.target_seconds || 5.0) ? "badge-ontime" : "badge-late";
-                    const ocrLabel = s.matched
-                        ? `Verified: ${escapeHtml(s.matched_medication || "Matched")} (${s.ocr_confidence}%)`
-                        : `Rejected <80% (${s.ocr_confidence}%)`;
+                    const badgeCls =
+                        Number(s.button_to_voice_seconds) <= (m1.target_seconds || 5.0)
+                            ? "badge-ontime"
+                            : "badge-late";
+                    const resultLabel = s.matched
+                        ? `<span class="badge badge-ontime">${escapeHtml(s.matched_medication || "Matched")}</span>`
+                        : `<span class="badge badge-none">Unrecognized</span>`;
                     return `
                         <tr>
                             <td><code>#${s.id}</code></td>
                             <td>${escapeHtml(s.trigger_source || "")}</td>
                             <td><span class="timing-window-pill">${escapeHtml(win)}</span></td>
                             <td><span class="badge ${badgeCls}">${dur}s</span></td>
-                            <td>Cam ${s.capture_seconds}s • OCR ${s.ocr_seconds}s • Voice ${s.speech_seconds}s</td>
-                            <td>${ocrLabel}</td>
+                            <td>Cam ${s.capture_seconds}s · OCR ${s.ocr_seconds}s · Voice ${s.speech_seconds}s</td>
+                            <td>${resultLabel}</td>
                         </tr>`;
                 })
                 .join("");
@@ -793,7 +889,9 @@ if (refreshMetricsBtn) {
     refreshMetricsBtn.addEventListener("click", () => loadProjectMetrics());
 }
 
-// Initial load & periodic refresh every 5 seconds
+/**
+ * Live Scheduled Medication Reminders & Pico W Status Polling
+ */
 let lastPicoScanSeq = -1;
 let lastReminderSeq = -1;
 
@@ -822,8 +920,8 @@ function renderLiveReminder(rem) {
     const arName = rem.arabic_name || (rem.medication && rem.medication.arabic_name) || "";
     const labelName = arName && arName !== medName ? `${medName} (${arName})` : medName;
 
-    reminderHeadline.textContent = `It is time for ${labelName}`;
-    reminderTimeBadge.textContent = `Scheduled ${rem.scheduled_time || ""} • Triggered ${rem.triggered_at || ""}`;
+    reminderHeadline.textContent = `Time for ${labelName}`;
+    reminderTimeBadge.textContent = `${rem.scheduled_time || ""} → ${rem.triggered_at || ""}`;
 
     const anns = rem.announcements || [];
     if (anns.length) {
@@ -848,6 +946,9 @@ async function testMedicationReminder(id) {
         if (resp.ok && data.reminder) {
             lastReminderSeq = data.reminder.reminder_seq;
             renderLiveReminder(data.reminder);
+            if (data.reminder.announcements) {
+                speakAnnouncementsInBrowser(data.reminder.announcements);
+            }
         }
     } catch (err) {
         console.error("Error testing medication reminder:", err);
@@ -862,14 +963,17 @@ async function pollPicoHardwareStatus() {
 
         const pico = data.pico || {};
         if (pico.wifi_connected && pico.wifi_ip) {
-            cloudStatusText.textContent = `Pico W Wi-Fi Hotspot (${pico.wifi_ip}) • Laptop Speaker`;
+            cloudStatusText.dataset.hwActive = "1";
+            cloudStatusText.textContent = `Pico W (${pico.wifi_ip}) · Laptop Speaker`;
         } else if (pico.usb_connected && pico.usb_port) {
-            cloudStatusText.textContent = `Pico W (${pico.usb_port}) • Laptop Speaker`;
+            cloudStatusText.dataset.hwActive = "1";
+            cloudStatusText.textContent = `Pico W (${pico.usb_port}) · Laptop Speaker`;
+        } else if (data.speaker_mode === "Vercel Cloud Portal") {
+            cloudStatusText.textContent = "Cloud Connected";
         } else {
-            cloudStatusText.textContent = `Waiting for Pico W Hotspot... • Laptop Speaker`;
+            cloudStatusText.textContent = "Laptop Speaker · Pico W Standby";
         }
 
-        // Check for automatic scheduled medication-time reminders
         const rSeq = data.reminder_seq || 0;
         if (lastReminderSeq === -1) {
             lastReminderSeq = rSeq;
@@ -887,14 +991,13 @@ async function pollPicoHardwareStatus() {
 
         if (data.in_progress && !isScanningCamera && scanCameraBtn) {
             scanCameraBtn.disabled = true;
-            scanCameraBtn.textContent = "Pico W Pushbutton Pressed — Capturing & Running EasyOCR...";
+            scanCameraBtn.textContent = "Pico W Pushbutton Scanning...";
         } else if (!data.in_progress && !isScanningCamera && scanCameraBtn) {
             scanCameraBtn.disabled = false;
             updateTriggerKeyUI();
         }
 
         if (lastPicoScanSeq === -1) {
-            // Initialize baseline sequence on page load
             lastPicoScanSeq = data.scan_seq || 0;
             if (data.last_scan) {
                 renderOcrResult(data.last_scan);
@@ -907,19 +1010,17 @@ async function pollPicoHardwareStatus() {
             renderOcrResult(data.last_scan);
             ocrResultContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
         }
-    } catch (err) {
-        // Ignore transient network errors while polling
-    }
+    } catch (_) {}
 }
 
 loadMedications();
 loadResponseLogs();
-loadProjectMetrics(false);
+loadProjectMetrics();
 pollPicoHardwareStatus();
 
 setInterval(pollPicoHardwareStatus, 1000);
 setInterval(() => {
     loadMedications();
     loadResponseLogs();
-    loadProjectMetrics(false);
+    loadProjectMetrics();
 }, 5000);

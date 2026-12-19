@@ -279,9 +279,9 @@ def extract_time_and_strip(line: str) -> Tuple[Optional[str], str]:
     norm = normalize_digits_and_ocr_typos(line)
     period = _detect_period(norm)
 
-    # 1. Explicit HH:MM / H:MM / HH.MM (not followed by dosage units like 1.5g)
+    # 1. Explicit HH:MM / H:MM / HH.MM / HH,MM / HH-MM (not followed by dosage units)
     m_colon = re.search(
-        r"(?<!\d)(\d{1,2})\s*[:：.;]\s*(\d{2})(?!\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
+        r"(?<!\d)(\d{1,2})\s*[:：.;,\-]\s*(\d{2})(?!\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
         r"(?:\s*(?:a\.?m\.?|p\.?m\.?|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|ص|م))?",
         norm,
         flags=re.IGNORECASE,
@@ -293,6 +293,25 @@ def extract_time_and_strip(line: str) -> Tuple[Optional[str], str]:
         if hhmm:
             cleaned = (norm[: m_colon.start()] + " " + norm[m_colon.end() :]).strip()
             return hhmm, cleaned
+
+    # 1b. Colon-dropped OCR time: e.g. "08 30 PM", "20 30", "0830", "2115"
+    m_dropped = re.search(
+        r"(?<!\d)(?:([01]\d|2[0-3])\s+([0-5]\d)|([01]\d|2[0-3])([0-5]\d))(?!\d|\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
+        r"(?:\s*(?:a\.?m\.?|p\.?m\.?|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|ص|م))?",
+        norm,
+        flags=re.IGNORECASE,
+    )
+    if m_dropped:
+        raw_token = m_dropped.group(0).strip()
+        # Avoid mistaking common round dosages like 1000 or 1500 without AM/PM for military time
+        if not re.match(r"^(?:1000|1500|2000)$", raw_token):
+            hh = int(m_dropped.group(1) or m_dropped.group(3))
+            mm = int(m_dropped.group(2) or m_dropped.group(4))
+            local_p = _detect_period(raw_token) or period
+            hhmm = _to_24h(hh, mm, local_p)
+            if hhmm:
+                cleaned = (norm[: m_dropped.start()] + " " + norm[m_dropped.end() :]).strip()
+                return hhmm, cleaned
 
     # 2. Hour integer with explicit AM/PM or Arabic time keyword ("9 PM", "الساعة 8 مساءً", "8 ص")
     m_hour_p = re.search(
