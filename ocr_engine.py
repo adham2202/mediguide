@@ -257,11 +257,14 @@ class MedicationOCREngine:
             gray = img.copy()
 
         h, w = gray.shape[:2]
-        if w > 960:
-            scale = 960.0 / float(w)
-            gray = cv2.resize(gray, (960, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        if w > 1400:
+            scale = 1400.0 / float(w)
+            gray = cv2.resize(gray, (1400, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        elif w < 700:
+            scale = 900.0 / float(max(1, w))
+            gray = cv2.resize(gray, (900, max(1, int(h * scale))), interpolation=cv2.INTER_CUBIC)
 
-        clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         paper_img = clahe.apply(gray)
 
         kept_items: List[Tuple[float, float, float, str, bool]] = []
@@ -282,15 +285,13 @@ class MedicationOCREngine:
                     if is_ar:
                         ar_boxes.append(b)
                         kept_items.append((xc, yc, bh, txt, True))
-                    elif re.search(r"[0-9\u0660-\u0669]", txt) and not re.search(r"[A-Za-z]", txt):
-                        kept_items.append((xc, yc, bh, txt, False))
 
             # Run dedicated English reader for sharp Latin names, dosages, and HH:MM colons
-            en_reader = self._get_reader()
+            en_reader = self._get_ocr_reader()
             if en_reader is not None:
                 for bbox, text, conf in en_reader.readtext(paper_img, detail=1):
                     txt = (text or "").strip()
-                    if conf < 0.22 or not txt:
+                    if conf < 0.20 or not txt:
                         continue
                     b = self._box_bounds(bbox)
                     # Skip false Latin detections overlapping an Arabic word bounding box
@@ -312,6 +313,13 @@ class MedicationOCREngine:
                     yc = 0.5 * (b[1] + b[3])
                     bh = max(8.0, b[3] - b[1])
                     kept_items.append((xc, yc, bh, txt, False))
+            elif not kept_items and bi_reader is not None:
+                # Fallback if only bilingual reader is initialized
+                for bbox, text, conf in bi_reader.readtext(paper_img, detail=1):
+                    txt = (text or "").strip()
+                    if conf >= 0.16 and txt:
+                        b = self._box_bounds(bbox)
+                        kept_items.append((0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]), max(8.0, b[3] - b[1]), txt, False))
 
         # Group tokens into top-to-bottom horizontal lines by vertical proximity
         kept_items.sort(key=lambda item: item[1])

@@ -523,27 +523,54 @@ label.lang-option {
     margin-top: 0.35rem;
 }
 
-.or-divider {
+.paper-hero-well {
+    padding: 1.2rem;
+}
+
+.manual-drawer {
+    margin-top: 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-well);
+    background-color: var(--bg-surface);
+}
+
+.manual-drawer summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 0.78rem 1rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink-secondary);
     display: flex;
     align-items: center;
-    text-align: center;
-    color: var(--ink-muted);
-    font-size: 0.73rem;
+    justify-content: space-between;
+    user-select: none;
+}
+
+.manual-drawer summary::-webkit-details-marker {
+    display: none;
+}
+
+.manual-drawer summary::after {
+    content: "+";
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 1rem;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin: 1rem 0;
+    color: var(--accent);
 }
 
-.or-divider::before,
-.or-divider::after {
-    content: "";
-    flex: 1;
+.manual-drawer[open] summary {
     border-bottom: 1px solid var(--border);
+    background-color: var(--bg-well);
+    border-radius: var(--radius-well) var(--radius-well) 0 0;
 }
 
-.or-divider span {
-    padding: 0 0.75rem;
+.manual-drawer[open] summary::after {
+    content: "−";
+}
+
+.manual-drawer-form {
+    padding: 1rem;
 }
 
 /* ===========================

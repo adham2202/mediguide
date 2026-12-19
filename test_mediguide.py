@@ -180,3 +180,26 @@ def test_bilingual_paper_schedule_parser() -> None:
     assert entries[2]["name"] == "Concor 5mg"
     assert entries[2]["arabic_name"] == "كونكور 5 مجم"
     assert entries[2]["scheduled_time"] == "07:45"
+
+
+def test_real_doctor_prescription_paper_filtering_and_frequencies() -> None:
+    """Verifies clinic headers/metadata are ignored, typos snap-corrected, and frequencies mapped to schedules."""
+    from prescription_parser import parse_schedule_lines
+
+    rx_lines = [
+        "Dr. Ahmed Hassan Clinic - Internal Medicine",
+        "Patient Name: Omar Ali",
+        "Date: 19/12/2026",
+        "Tel: 01012345678",
+        "Rx/ 1. Augmcntin 1g every 12 hours after food",
+        "2) Cataf1am 50mg before sleep",
+    ]
+    entries = parse_schedule_lines(rx_lines)
+    # Augmentin 1g every 12h -> 09:00 and 21:00; Cataflam 50mg before sleep -> 21:00 (total 3 schedule rows, 0 clinic metadata)
+    assert len(entries) == 3
+    assert entries[0]["name"] == "Augmentin 1g"
+    assert entries[0]["scheduled_time"] == "09:00"
+    assert entries[1]["name"] == "Augmentin 1g"
+    assert entries[1]["scheduled_time"] == "21:00"
+    assert entries[2]["name"] == "Cataflam 50mg"
+    assert entries[2]["scheduled_time"] == "21:00"

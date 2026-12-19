@@ -435,21 +435,38 @@ if (snapBrowserCamBtn) {
         const tCap = performance.now();
 
         const canvas = document.createElement("canvas");
-        canvas.width = browserCamVideo.videoWidth || 960;
-        canvas.height = browserCamVideo.videoHeight || 540;
+        canvas.width = browserCamVideo.videoWidth || 1280;
+        canvas.height = browserCamVideo.videoHeight || 720;
         const ctx = canvas.getContext("2d");
         ctx.drawImage(browserCamVideo, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+        const dataUrl = canvas.toDataURL("image/png");
         const capSeconds = Number(((performance.now() - tCap) / 1000).toFixed(3));
 
         snapBrowserCamBtn.disabled = true;
-        snapBrowserCamBtn.textContent = "Reading Text...";
-        browserCamStatus.textContent = "Running bilingual OCR...";
+        snapBrowserCamBtn.textContent = "Scanning...";
+        browserCamStatus.textContent = "Extracting prescription & updating database...";
         browserCamStatus.style.color = "#0b6b6e";
 
         try {
-            const { fullText, lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
             if (mode === "paper") {
+                // First try sending high-res frame to Python EasyOCR server (/api/schedule-scan-upload)
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+                const fd = new FormData();
+                fd.append("file", blob, "camera_prescription.png");
+                const serverResp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=true`, {
+                    method: "POST",
+                    body: fd,
+                });
+
+                if (serverResp.ok) {
+                    const serverData = await serverResp.json();
+                    closeBrowserCameraModal();
+                    await renderPaperScanResponse(serverData);
+                    return;
+                }
+
+                // Cloud fallback (HTTP 501): run in-browser OCR + server prescription parser
+                const { lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
                 const resp = await fetch(`${API_BASE}/schedule-parse-text`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -466,6 +483,7 @@ if (snapBrowserCamBtn) {
                 closeBrowserCameraModal();
                 await renderPaperScanResponse(data);
             } else {
+                const { fullText, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
                 const resp = await fetch(`${API_BASE}/ocr-match-text`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -580,6 +598,16 @@ async function renderPaperScanResponse(data) {
 
 if (scanPaperCameraBtn) {
     scanPaperCameraBtn.addEventListener("click", async () => {
+        paperScanFeedback.textContent = "";
+        // Prefer live camera viewfinder so user can frame & focus the doctor's paper before capture
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            try {
+                await openBrowserCameraModal("paper");
+                return;
+            } catch (_) {
+                // Fall back to direct backend webcam capture if browser permission unavailable
+            }
+        }
         scanPaperCameraBtn.disabled = true;
         paperScanFeedback.textContent = "Scanning paper...";
         paperScanFeedback.style.color = "#0b6b6e";
@@ -587,10 +615,6 @@ if (scanPaperCameraBtn) {
             const resp = await fetch(`${API_BASE}/schedule-scan-camera?auto_save=true`, {
                 method: "POST",
             });
-            if (resp.status === 501 || resp.status === 500) {
-                await openBrowserCameraModal("paper");
-                return;
-            }
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.detail || "Paper scan failed.");
             await renderPaperScanResponse(data);

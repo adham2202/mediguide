@@ -24,6 +24,11 @@ Purpose:
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
+except ImportError:
+    _rf_fuzz = None
+
 import languages as lang
 
 # ------------------------------------------------------------------------------
@@ -207,19 +212,118 @@ _AR_WORD_HOURS: List[Tuple[str, int]] = [
 ]
 
 _EN_STOPWORDS = {
-    "medicine", "medication", "med", "drug", "name", "rx", "tablet", "tablets",
-    "tab", "caps", "capsule", "capsules", "pill", "pills", "dose", "dosage",
-    "time", "schedule", "scheduled", "at", "every", "daily", "clock", "hour",
-    "am", "pm", "morning", "evening", "night", "noon", "afternoon", "take",
+    "medicine", "medication", "med", "drug", "name", "rx", "r", "tablet", "tablets",
+    "tab", "tabs", "caps", "cap", "capsule", "capsules", "pill", "pills", "dose", "dosage",
+    "syrup", "syr", "susp", "suspension", "drops", "amp", "ampoule", "vial", "sachet",
+    "time", "schedule", "scheduled", "at", "every", "daily", "clock", "hour", "hours",
+    "times", "once", "twice", "thrice", "day", "and", "or", "before", "after", "with",
+    "am", "pm", "morning", "evening", "night", "noon", "afternoon", "bedtime", "sleep", "take",
 }
 
 _AR_STOPWORDS = {
     "الدواء", "دواء", "اسم", "علاج", "برشام", "اقراص", "أقراص", "قرص", "كبسول",
-    "كبسولات", "جرعه", "جرعة", "الموعد", "موعد", "الوقت", "وقت", "الساعه", "الساعة",
-    "ساعه", "ساعة", "في", "فى", "تمام", "كل", "يوميا", "يومياً", "صباحا", "صباحاً",
-    "مساء", "مساءً", "ليلا", "ليلاً", "ظهرا", "ظهراً", "عصرا", "عصراً", "فجرا", "فجراً",
-    "ص", "م", "تؤخذ", "يؤخذ",
+    "كبسولات", "شراب", "نقط", "امبول", "أمبول", "حقنه", "حقنة", "كيس",
+    "جرعه", "جرعة", "الموعد", "موعد", "الوقت", "وقت", "الساعه", "الساعة",
+    "ساعه", "ساعة", "ساعات", "في", "فى", "تمام", "كل", "يوميا", "يومياً",
+    "مره", "مرة", "مرتين", "مرات", "ثلاث", "اربع", "أربع", "و", "او", "أو",
+    "صباحا", "صباحاً", "مساء", "مساءً", "ليلا", "ليلاً", "ظهرا", "ظهراً", "عصرا", "عصراً", "فجرا", "فجراً",
+    "النوم", "ص", "م", "تؤخذ", "يؤخذ",
 }
+
+_KNOWN_BRAND_WORDS = [
+    k for k in EN_TO_AR_LEXICON.keys() if len(k) >= 5 and k not in ("mcg",)
+]
+
+_METADATA_LINE_PATTERNS = [
+    r"^\s*(?:dr\.?|doctor|prof\.?|clinic|hospital|medical\s+center|pharmacy)\b",
+    r"^\s*(?:دكتور|د\.|د/|أ\.?\s*د|عياد[ةه]|مستشف[ىي]|مركز\s+طبي|صيدلي[ةه])",
+    r"^\s*(?:patient(?:\s*name)?\b|name\s*:|age\b|sex\b|gender\b|date\b|tel\b|phone\b|mobile\b|address\b|diagnosis\b|signature\b)",
+    r"^\s*(?:اسم\s*المريض|المريض|السن|العمر|التاريخ|تليفون|هاتف|موبايل|العنوان|التشخيص|التوقيع)",
+    r"\b\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{2,4}\b",
+    r"^\s*(?:\+?\d[\d\s\-]{7,})\s*$",
+]
+
+
+def _is_prescription_metadata_line(line: str) -> bool:
+    """Returns True if `line` is a doctor/clinic/patient/date/phone header rather than a drug."""
+    norm = normalize_digits_and_ocr_typos(line).strip()
+    if not norm:
+        return True
+    # Never discard a line that explicitly contains a pharmaceutical dosage unit or known drug brand
+    if re.search(r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|مجم|ملجم|جم|جرام|مل)\b", norm, flags=re.I):
+        return False
+    low = norm.lower()
+    for brand in EN_TO_AR_LEXICON:
+        if len(brand) >= 4 and re.search(rf"\b{re.escape(brand)}\b", low):
+            return False
+    for ar_k in AR_TO_EN_LEXICON:
+        if len(ar_k) >= 4 and ar_k in _norm_ar_key(norm):
+            return False
+    for pat in _METADATA_LINE_PATTERNS:
+        if re.search(pat, norm, flags=re.IGNORECASE):
+            return True
+    return False
+
+
+def _snap_en_brand_token(token: str) -> str:
+    """Snaps minor webcam OCR typos (e.g. 'Augmcntin', 'Panad0l') to exact known pharmaceutical brands."""
+    clean = token.replace("0", "o").replace("1", "l") if not re.match(r"^\d", token) else token
+    low = clean.lower()
+    if low in EN_TO_AR_LEXICON and len(low) >= 4:
+        return low.capitalize()
+    if _rf_fuzz is not None and len(low) >= 5 and low.isalpha():
+        best_w = None
+        best_s = 0.0
+        for cand in _KNOWN_BRAND_WORDS:
+            if abs(len(cand) - len(low)) > 2:
+                continue
+            sc = _rf_fuzz.ratio(low, cand)
+            if sc > best_s:
+                best_s = sc
+                best_w = cand
+        if best_w is not None and best_s >= 83.0:
+            return best_w.capitalize()
+    return token
+
+
+def extract_all_times_and_strip(line: str) -> Tuple[List[str], str]:
+    """
+    Extracts ALL explicit clock times from `line` (or infers schedule times from
+    doctor frequency phrases such as 'every 12 hours', 'twice daily', '3 times daily',
+    'before sleep', 'once daily') and returns `(times_24h, stripped_line)`.
+    """
+    times: List[str] = []
+    work = line
+    for _ in range(4):
+        hhmm, next_work = extract_time_and_strip(work)
+        if not hhmm:
+            break
+        if hhmm not in times:
+            times.append(hhmm)
+        work = next_work
+
+    if times:
+        return times, work
+
+    # Fallback: Doctor prescription frequency / time-of-day phrases
+    norm = normalize_digits_and_ocr_typos(work)
+    freq_rules: List[Tuple[str, List[str]]] = [
+        (r"\b(?:every\s*6\s*h(?:ours?|rs?)?|q\s*6\s*h|4\s*times\s*(?:daily|a\s*day)|1\s*[x×]\s*4|4\s*[x×]\s*1)\b|(?:كل\s*6\s*ساعات|4\s*مرات|اربع\s*مرات|أربع\s*مرات)", ["06:00", "12:00", "18:00", "00:00"]),
+        (r"\b(?:every\s*8\s*h(?:ours?|rs?)?|q\s*8\s*h|t\.?i\.?d\.?|3\s*times\s*(?:daily|a\s*day)|thrice\s*daily|1\s*[x×]\s*3|3\s*[x×]\s*1)\b|(?:كل\s*8\s*ساعات|3\s*مرات|ثلاث\s*مرات)", ["08:00", "16:00", "22:00"]),
+        (r"\b(?:every\s*12\s*h(?:ours?|rs?)?|q\s*12\s*h|b\.?i\.?d\.?|twice\s*(?:daily|a\s*day)|2\s*times\s*(?:daily|a\s*day)|1\s*[x×]\s*2|2\s*[x×]\s*1|morning\s*(?:and|&)\s*(?:evening|night))\b|(?:كل\s*12\s*ساع[ةه]|مرتين(?:\s*يوميا)?|صباحا?\s*ومساء)", ["09:00", "21:00"]),
+        (r"\b(?:before\s*sleep|at\s*bedtime|bedtime|at\s*night|every\s*night|every\s*evening|once\s*(?:at\s*)?(?:night|evening)|h\.?s\.?)\b|(?:قبل\s*النوم|عند\s*النوم|كل\s*مساء|مساءً?|ليلاً?)", ["21:00"]),
+        (r"\b(?:at\s*noon|(?:after|before)\s*lunch)\b|(?:ظهراً?)", ["14:00"]),
+        (r"\b(?:once\s*(?:daily|a\s*day)|every\s*morning|1\s*[x×]\s*1|o\.?d\.?)\b|(?:مر[ةه]\s*يوميا|كل\s*صباح|صباحاً?)", ["09:00"]),
+    ]
+    for pat, mapped_times in freq_rules:
+        m = re.search(pat, norm, flags=re.IGNORECASE)
+        if m:
+            # Preserve meal notes like "after lunch" in work, else strip frequency phrase ("before sleep", etc.)
+            if not re.search(r"(?:after|before|with)\s+(?:food|meal|meals|breakfast|lunch|dinner)|(?:بعد|قبل|مع)\s+(?:الأكل|الاكل|الطعام|الإفطار|الافطار|الغداء|العشاء)", m.group(0), flags=re.IGNORECASE):
+                norm = (norm[: m.start()] + " " + norm[m.end() :]).strip()
+            return list(mapped_times), norm
+
+    return [], norm
 
 _MEAL_NOTES_PATTERNS = [
     r"(?:after|before|with)\s+(?:food|meal|meals|breakfast|lunch|dinner)",
@@ -294,9 +398,9 @@ def extract_time_and_strip(line: str) -> Tuple[Optional[str], str]:
             cleaned = (norm[: m_colon.start()] + " " + norm[m_colon.end() :]).strip()
             return hhmm, cleaned
 
-    # 1b. Colon-dropped OCR time: e.g. "08 30 PM", "20 30", "0830", "2115"
+    # 1b. Colon-dropped OCR time: e.g. "08 30 PM", "20 30", "0830", "2115" (never inside dates like 19/12/2026)
     m_dropped = re.search(
-        r"(?<!\d)(?:([01]\d|2[0-3])\s+([0-5]\d)|([01]\d|2[0-3])([0-5]\d))(?!\d|\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
+        r"(?<![\d/\-])(?:([01]\d|2[0-3])\s+([0-5]\d)|([01]\d|2[0-3])([0-5]\d))(?![\d/\-]|\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
         r"(?:\s*(?:a\.?m\.?|p\.?m\.?|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|ص|م))?",
         norm,
         flags=re.IGNORECASE,
@@ -318,7 +422,7 @@ def extract_time_and_strip(line: str) -> Tuple[Optional[str], str]:
         r"(?:(?:\b(?:at|time|schedule)\b|الساع[ةه]|موعد|وقت)\s*[:\-]?\s*(\d{1,2})(?!\s*(?:mg|mcg|g|gm|ml|مجم|جم|مل)\b)"
         r"(?:\s*(?:و\s*)?(?:النصف|ونصف|ونص|الربع|وربع))?"
         r"(?:\s*(?:a\.?m\.?|p\.?m\.?|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|ص|م))?"
-        r"|(?<!\d)(\d{1,2})\s*(?:a\.?m\.?|p\.?m\.?|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|(?:ص|م)(?=$|\s)))",
+        r"|(?<![A-Za-z\d])(\d{1,2})\s*(?:(?:a\.?m\.?|p\.?m\.?)\b|صباحاً?|مساءً?|ليلاً?|ظهراً?|عصراً?|(?:ص|م)(?=$|\s)))",
         norm,
         flags=re.IGNORECASE,
     )
@@ -453,8 +557,8 @@ def _extract_names_and_notes(cleaned_line: str) -> Tuple[str, str, str]:
             notes_found.append(m.group(0).strip())
         work = re.sub(pat, " ", work, flags=re.IGNORECASE)
 
-    # Remove leading bullet numbers like "1." or "2)" or "-"
-    work = re.sub(r"^\s*\d+\s*[.)\-:]\s*", " ", work)
+    # Remove leading Rx/, R/, or bullet numbers like "1." or "2)" or "-"
+    work = re.sub(r"^\s*(?:r[x/]\s*[:.\-]?\s*)?(?:\d+\s*[.)\-:]\s*)?", " ", work, flags=re.IGNORECASE)
 
     # Extract English tokens (including attached/adjacent dosage like "500mg" or "500 mg")
     en_raw_tokens = re.findall(
@@ -481,13 +585,14 @@ def _extract_names_and_notes(cleaned_line: str) -> Tuple[str, str, str]:
             # Keep standalone numbers only if we already started a drug name
             if low.isdigit() and not en_clean:
                 continue
-            # Title-case brand words while keeping dosage units lowercase
+            # Title-case & snap-correct brand words while keeping dosage units lowercase
             if re.match(r"^\d", t):
                 en_clean.append(t.lower())
             elif len(t) <= 3 and t.isupper():
                 en_clean.append(t)
             else:
-                en_clean.append(t[0].upper() + t[1:])
+                snapped = _snap_en_brand_token(t)
+                en_clean.append(snapped[0].upper() + snapped[1:])
 
     ar_clean: List[str] = []
     if has_arabic_letters:
@@ -539,38 +644,47 @@ def _finalize_entry(en_name: str, ar_name: str, hhmm: Optional[str], notes: str)
 
 def parse_schedule_lines(lines: List[str]) -> List[Dict[str, Any]]:
     """
-    Parses OCR text lines from a scanned paper/prescription into structured
-    bilingual medication schedule entries (supporting both single-line rows and
-    multi-line stacked entries).
+    Parses OCR text lines from a scanned doctor prescription or schedule paper
+    into structured bilingual medication schedule entries (supporting single-line
+    rows, multi-line stacked entries, and multi-dose frequencies like every 12h).
     """
     entries: List[Dict[str, Any]] = []
     pending_en = ""
     pending_ar = ""
-    pending_time: Optional[str] = None
+    pending_times: List[str] = []
     pending_notes = ""
 
+    def _emit_entries(en_val: str, ar_val: str, times_list: List[str], notes_val: str) -> None:
+        if not times_list:
+            item = _finalize_entry(en_val, ar_val, None, notes_val)
+            if item is not None:
+                entries.append(item)
+            return
+        for t_hhmm in times_list:
+            item = _finalize_entry(en_val, ar_val, t_hhmm, notes_val)
+            if item is not None:
+                entries.append(item)
+
     def _flush_pending() -> None:
-        nonlocal pending_en, pending_ar, pending_time, pending_notes
-        item = _finalize_entry(pending_en, pending_ar, pending_time, pending_notes)
-        if item is not None:
-            entries.append(item)
+        nonlocal pending_en, pending_ar, pending_times, pending_notes
+        _emit_entries(pending_en, pending_ar, pending_times, pending_notes)
         pending_en = ""
         pending_ar = ""
-        pending_time = None
+        pending_times = []
         pending_notes = ""
 
     for raw_line in lines:
         line = raw_line.strip()
-        if not line:
+        if not line or _is_prescription_metadata_line(line):
             continue
 
-        hhmm, stripped = extract_time_and_strip(line)
+        times_found, stripped = extract_all_times_and_strip(line)
         en_part, ar_part, note_part = _extract_names_and_notes(stripped)
         has_name = bool(en_part or ar_part)
 
-        if has_name and hhmm:
+        if has_name and times_found:
             # If previous line had only the other language's name without time, merge them!
-            if (pending_en or pending_ar) and pending_time is None:
+            if (pending_en or pending_ar) and not pending_times:
                 if not en_part and pending_en:
                     en_part = pending_en
                     pending_en = ""
@@ -584,26 +698,23 @@ def parse_schedule_lines(lines: List[str]) -> List[Dict[str, Any]]:
 
             merged_notes = " | ".join(p for p in (pending_notes, note_part) if p)
             pending_notes = ""
-            item = _finalize_entry(en_part, ar_part, hhmm, merged_notes)
-            if item is not None:
-                entries.append(item)
+            _emit_entries(en_part, ar_part, times_found, merged_notes)
             continue
 
-        if hhmm and not has_name:
-            # Time-only line (e.g. "Time: 08:30 PM" / "الموعد: ٨:٣٠ مساءً")
+        if times_found and not has_name:
+            # Time/frequency-only line right below or above a drug name (e.g. "Every 12 hours" / "8:30 PM")
             if pending_en or pending_ar:
-                pending_time = hhmm
+                pending_times = times_found
                 if note_part:
                     pending_notes = " | ".join(p for p in (pending_notes, note_part) if p)
                 _flush_pending()
             else:
-                pending_time = hhmm
+                pending_times = times_found
                 if note_part:
                     pending_notes = note_part
             continue
 
-        if has_name and not hhmm:
-            # Name-only line: merge stacked English + Arabic lines, or flush if a new drug starts
+        if has_name and not times_found:
             if (en_part and pending_en) or (ar_part and pending_ar):
                 _flush_pending()
             if en_part:
@@ -612,8 +723,7 @@ def parse_schedule_lines(lines: List[str]) -> List[Dict[str, Any]]:
                 pending_ar = ar_part
             if note_part:
                 pending_notes = " | ".join(p for p in (pending_notes, note_part) if p)
-            # If a time line appeared right above this name line, complete the pair
-            if pending_time is not None and (pending_en or pending_ar):
+            if pending_times and (pending_en or pending_ar):
                 _flush_pending()
             continue
 
