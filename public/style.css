@@ -5,23 +5,23 @@
    ========================================================================== */
 
 :root {
-    /* Palette: Warm Ivory Paper + Apothecary Pine-Teal */
-    --bg-canvas: #f6f5f0;
+    /* Palette: Clinical Mineral Mist + Deep Diagnostic Teal */
+    --bg-canvas: #eef3f5;
     --bg-surface: #ffffff;
-    --bg-well: #f2f1ec;
-    --bg-subtle: #ebe9e1;
+    --bg-well: #e6eef1;
+    --bg-subtle: #dbe6ea;
 
-    --accent: #115e59;
-    --accent-hover: #0d4a46;
-    --accent-tint: #f0fdfa;
-    --accent-border: #99f6e4;
+    --accent: #0f4c5c;
+    --accent-hover: #0a3743;
+    --accent-tint: #ebf6f8;
+    --accent-border: #9bd0db;
 
-    --ink: #18181b;
-    --ink-secondary: #3f3f46;
-    --ink-muted: #57534e;
+    --ink: #0f172a;
+    --ink-secondary: #334155;
+    --ink-muted: #475569;
 
-    --border: #e4e2da;
-    --border-strong: #cfccc2;
+    --border: #d4e0e5;
+    --border-strong: #b6c9d1;
 
     --success-bg: #ecfdf5;
     --success-ink: #065f46;
@@ -35,8 +35,8 @@
     --danger-ink: #991b1b;
     --danger-border: #fecaca;
 
-    --shadow-panel: 0 1px 2px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.03);
-    --shadow-modal: 0 20px 48px rgba(24, 24, 27, 0.22);
+    --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 20px 48px rgba(15, 23, 42, 0.22);
 
     --radius-panel: 12px;
     --radius-well: 10px;
@@ -55,7 +55,8 @@ html {
 }
 
 body {
-    font-family: "Plus Jakarta Sans", "Noto Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "IBM Plex Sans", "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 0.9375rem;
     background-color: var(--bg-canvas);
     color: var(--ink);
     line-height: 1.55;
@@ -64,16 +65,16 @@ body {
 }
 
 ::selection {
-    background-color: #ccfbf1;
-    color: #0f3d39;
+    background-color: #cde9ef;
+    color: #0a3743;
 }
 
 code {
-    font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    font-family: "IBM Plex Mono", "Cascadia Code", Consolas, monospace;
     background: var(--bg-well);
     color: var(--ink);
     border: 1px solid var(--border);
-    padding: 0.1rem 0.38rem;
+    padding: 0.2rem 0.5rem;
     border-radius: 5px;
     font-size: 0.84em;
 }
@@ -131,11 +132,11 @@ label.checkbox-row {
 }
 
 .brand-copy h1 {
-    font-size: 1.125rem;
+    font-size: 1.5rem;
     font-weight: 700;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
     color: var(--ink);
-    line-height: 1.2;
+    line-height: 1.18;
 }
 
 .brand-copy p {
@@ -305,11 +306,11 @@ label.checkbox-row {
 }
 
 .panel h2 {
-    font-size: 1.125rem;
+    font-size: 1.28rem;
     font-weight: 700;
-    letter-spacing: -0.015em;
+    letter-spacing: -0.02em;
     color: var(--ink);
-    line-height: 1.3;
+    line-height: 1.25;
 }
 
 .panel-subtitle {
@@ -450,21 +451,21 @@ label.checkbox-row {
     background-color: var(--bg-surface);
     color: var(--ink);
     border: 1px solid var(--border-strong);
-    padding: 0.48rem 0.85rem;
+    padding: 0.56rem 0.95rem;
     border-radius: var(--radius-control);
     font-family: inherit;
-    font-size: 0.82rem;
+    font-size: 0.84rem;
     font-weight: 600;
     transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .btn-secondary:hover:not(:disabled) {
     background-color: var(--bg-well);
-    border-color: #a8a29e;
+    border-color: #94a3b8;
 }
 
 .btn-icon-close {
-    padding: 0.4rem;
+    padding: 0.5rem;
 }
 
 .btn-danger {
@@ -474,10 +475,10 @@ label.checkbox-row {
     background-color: var(--danger-bg);
     color: var(--danger-ink);
     border: 1px solid var(--danger-border);
-    padding: 0.42rem 0.74rem;
+    padding: 0.54rem 0.85rem;
     border-radius: var(--radius-control);
     font-family: inherit;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
     font-weight: 600;
     transition: background-color 0.15s ease, border-color 0.15s ease;
 }
@@ -605,6 +606,7 @@ label.checkbox-row {
     border: 1px solid var(--border);
     border-radius: var(--radius-well);
     background-color: var(--bg-surface);
+    padding: 0.25rem;
 }
 
 .data-table {
@@ -616,7 +618,7 @@ label.checkbox-row {
 .data-table th,
 .data-table td {
     text-align: left;
-    padding: 0.75rem 0.85rem;
+    padding: 0.85rem 1rem;
     border-bottom: 1px solid var(--border);
 }
 
@@ -744,7 +746,7 @@ label.checkbox-row {
     display: inline-block;
     background-color: var(--ink);
     color: #ffffff;
-    font-family: "JetBrains Mono", Consolas, monospace;
+    font-family: "IBM Plex Mono", Consolas, monospace;
     font-weight: 600;
     font-size: 0.8rem;
     padding: 0.16rem 0.6rem;
@@ -904,7 +906,7 @@ label.checkbox-row {
 
 .telemetry-target {
     margin-left: auto;
-    font-family: "JetBrains Mono", Consolas, monospace;
+    font-family: "IBM Plex Mono", Consolas, monospace;
     font-size: 0.74rem;
     font-weight: 500;
     color: var(--ink-muted);
@@ -914,9 +916,9 @@ label.checkbox-row {
 }
 
 .telemetry-value {
-    font-family: "Plus Jakarta Sans", sans-serif;
+    font-family: "IBM Plex Sans", sans-serif;
     font-variant-numeric: tabular-nums;
-    font-size: 1.95rem;
+    font-size: 2.2rem;
     font-weight: 700;
     letter-spacing: -0.025em;
     color: var(--accent);
@@ -936,7 +938,7 @@ label.checkbox-row {
     background-color: var(--accent-tint);
     border: 1px solid var(--accent-border);
     border-radius: 6px;
-    font-family: "JetBrains Mono", Consolas, monospace;
+    font-family: "IBM Plex Mono", Consolas, monospace;
     font-size: 0.77rem;
     font-weight: 600;
     color: var(--accent);
