@@ -79,13 +79,9 @@ PIO0_BASE = 0x50200000
 PAD_LOW_EMI_PULLDOWN = 0x46
 CYW43_LOW_NOISE_PM = 0xA11140
 
-# Pre-allocate contiguous Pure-Mono PCM buffer (96,000 bytes = 48,000 mono samples = 3.07s)
-# plus a small 4,096-byte (1,024 stereo frames) DMA staging buffer BEFORE Wi-Fi starts.
-try:
-    PCM_RAM = bytearray(96000)
-except MemoryError:
-    PCM_RAM = bytearray(64000)
-
+# Pre-allocate contiguous Pure-Mono PCM buffer (64,000 bytes = 2.05s) + 4KB stereo slice
+# Leaving >100 KB free RAM for lwIP Wi-Fi TCP + I2S(ibuf=16384) with zero MemoryError!
+PCM_RAM = bytearray(64000)
 STEREO_CHUNK = bytearray(4096)  # 1,024 stereo frames (L+R 16-bit signed)
 SILENCE_1K = bytearray(1024)
 
@@ -198,7 +194,7 @@ def open_i2s_speaker(rate: int = AUDIO_SAMPLE_RATE):
             bits=16,
             format=I2S.STEREO,
             rate=rate,
-            ibuf=24576,
+            ibuf=16384,
         )
         apply_speaker_pad_registers()
         audio_out.write(SILENCE_1K)
@@ -414,7 +410,7 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
         pcm_mv = memoryview(PCM_RAM)
         remaining = total_bytes
         pos = 0
-        block_target = buf_cap if total_bytes <= buf_cap else min(24576, buf_cap)
+        block_target = buf_cap if total_bytes <= buf_cap else min(16384, buf_cap)
 
         while remaining > 0:
             space = block_target - pos
@@ -433,17 +429,15 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
                     pos = 1
                 else:
                     pos = 0
-                block_target = min(4320, buf_cap)
+                block_target = min(4096, buf_cap)
                 space = block_target - pos
 
-            to_read = 4096 if remaining > 4096 else remaining
+            to_read = 2048 if remaining > 2048 else remaining
             if to_read > space:
                 to_read = space
-            data = client.recv(to_read)
-            if not data:
+            n = client.readinto(pcm_mv[pos : pos + to_read])
+            if not n:
                 break
-            n = len(data)
-            PCM_RAM[pos : pos + n] = data
             pos += n
             remaining -= n
 
@@ -456,7 +450,8 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
             total_played += played_seg
 
         client.send(("AUDIO_DONE:%d:%d\n" % (total_played, chk)).encode("ascii"))
-    except Exception:
+    except Exception as exc:
+        sys.stdout.write("TCP_AUDIO_ERR:%r\n" % (exc,))
         try:
             client.send(b"AUDIO_DONE:0:0\n")
         except Exception:

@@ -339,14 +339,11 @@ class ArabicSpeechEngine:
                 gen = self._generation
                 self._idle.clear()
 
-            # 1. Stream to Pico W MAX98357A I2S Speaker in parallel when connected,
-            #    AND always play on Laptop Speaker so voice is never silent if breadboard wiring is loose
-            if self.pico_serial_handler is not None:
-                threading.Thread(
-                    target=self._stream_audio_file_to_pico,
-                    args=(path, gen),
-                    daemon=True,
-                ).start()
+            # 1. Stream exclusively to Pico W MAX98357A I2S Speaker when connected
+            #    (falls back to Laptop Speaker only if Pico W is unplugged/offline)
+            if getattr(config, "PLAY_VOICE_ON_PICO_SPEAKER_ONLY", True) and self.pico_serial_handler is not None:
+                if self._stream_audio_file_to_pico(path, gen):
+                    continue
 
             # 2. Play directly from the Laptop Speaker (Windows MCI + winsound fallback)
             seq += 1
