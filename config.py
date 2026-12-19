@@ -100,9 +100,9 @@ ARABIC_TTS_VOICE: str = os.getenv("ARABIC_TTS_VOICE", "ar-EG-SalmaNeural")
 MAX_AUDIO_RESPONSE_SECONDS: float = 5.0
 
 # Speaker Output Routing:
-# When False, all voice announcements and scheduled medication reminders play
-# directly from the Laptop Speaker (and NOT from the Pico W I2S speaker).
-PLAY_VOICE_ON_PICO_SPEAKER_ONLY: bool = False
+# When True, voice announcements and scheduled medication reminders stream to the
+# Raspberry Pi Pico W MAX98357A I2S speaker (with automatic Laptop Speaker fallback if unplugged).
+PLAY_VOICE_ON_PICO_SPEAKER_ONLY: bool = True
 
 # Stores which voice languages the caregiver selected (and in which order).
 # Shared by web_server.py and main.py so both speak the same languages.

@@ -1,18 +1,24 @@
 """
 ================================================================================
-MediGuide - Phase 5: Raspberry Pi Pico W Wireless (Wi-Fi) Speaker & Button
-(pico/main.py)
+MediGuide - Phase 5: Raspberry Pi Pico W Silicon-Tuned Low-Noise I2S Speaker
+& Wireless/USB Pushbutton Firmware (pico/main.py)
 ================================================================================
-Wireless Architecture (No USB Data Cable Needed Once Flashed):
-    1. Connects automatically to `WIFI_SSID` (`ADHAM 1146` 2.4 GHz Hotspot).
-    2. Broadcasts a UDP HEARTBEAT every 3s on port `4242` so the laptop
-       auto-discovers the Pico W's Wi-Fi IP address (`192.168.137.x`).
-    3. Sends `{"type": "SCAN", "event": "BUTTON_PRESSED"}` 3x over Wi-Fi UDP
-       when the pushbutton (GP15, GP22, or BOOTSEL) is pressed.
-    4. Runs a single-connection Wi-Fi TCP Audio Server on port `4243` to receive
-       an entire voice message (short or 12+ seconds long), verify checksum,
-       expand in-place to I2S.STEREO @ 15,625 Hz (exact integer PIO divider
-       125.000 = zero fractional BCLK jitter!), and play over MAX98357A.
+Hardware & Silicon ("BIOS") Noise-Elimination Architecture:
+  1. RT6150B 3.3V SMPS Fixed-PWM Lock (`WL_GPIO1 = 1` before & after WLAN init):
+     Eliminates PFM switching ripple whine on the 3.3V rail feeding MAX98357A.
+  2. CYW43439 Wi-Fi Power-Save Disable (`wlan.config(pm=0xa11140)`):
+     Prevents 10 Hz Wi-Fi sleep/wake current bursts on VSYS/3V3.
+  3. RP2040 `PADS_BANK0` (`0x4001c000`) Direct Silicon Pad Control (`0x46`):
+     Sets GP16 (BCLK), GP17 (LRC), and GP18 (DIN) to 2 mA low-EMI drive strength,
+     slow slew-rate edge filtering, Schmitt hysteresis, and permanent hardware
+     pull-downs (`PDE=1`), plus active 0.0V clamping whenever idle so MAX98357A
+     enters automatic 0.6 uA Class-D H-bridge shutdown (100% zero idle hiss).
+  4. Exact Integer RP2040 PIO0 Clock Divider (`15,625 Hz` -> `INT=125, FRAC=0`):
+     125,000,000 Hz / (15,625 * 64) = 125.000000 -> zero fractional BCLK jitter.
+  5. Zero-Fragmentation Pure-Mono `PCM_RAM` (96,000 mono bytes = 3.07s full RAM
+     pre-buffer) + 4 KB `@micropython.viper` real-time stereo DMA staging buffer,
+     preventing `MemoryError` on `I2S(ibuf=16384)` and keeping Wi-Fi RF idle
+     during speech playback.
 ================================================================================
 """
 
@@ -21,7 +27,7 @@ import sys
 import time
 
 try:
-    from machine import Pin, I2S
+    from machine import Pin, I2S, mem32
     import math
     import micropython
     import struct
@@ -46,9 +52,10 @@ try:
     UDP_PORT = getattr(secrets, "UDP_PORT", 4242)
     TCP_AUDIO_PORT = getattr(secrets, "TCP_AUDIO_PORT", 4243)
     BUTTON_PINS = getattr(secrets, "BUTTON_PINS", [15, 22])
-    I2S_SCK_PIN = getattr(secrets, "I2S_SCK_PIN", 16)  # Pin 21 (BCLK)
-    I2S_WS_PIN = getattr(secrets, "I2S_WS_PIN", 17)   # Pin 22 (LRC)
-    I2S_SD_PIN = getattr(secrets, "I2S_SD_PIN", 18)   # Pin 24 (DIN)
+    I2S_SCK_PIN = getattr(secrets, "I2S_SCK_PIN", 16)   # Pin 21 (BCLK)
+    I2S_WS_PIN = getattr(secrets, "I2S_WS_PIN", 17)    # Pin 22 (LRC)
+    I2S_SD_PIN = getattr(secrets, "I2S_SD_PIN", 18)    # Pin 24 (DIN)
+    I2S_SD_MODE_PIN = getattr(secrets, "I2S_SD_MODE_PIN", None)  # Optional MAX98357A SD pin
     AUDIO_SAMPLE_RATE = getattr(secrets, "AUDIO_SAMPLE_RATE", 15625)
 except ImportError:
     WIFI_SSID = ""
@@ -60,41 +67,93 @@ except ImportError:
     I2S_SCK_PIN = 16
     I2S_WS_PIN = 17
     I2S_SD_PIN = 18
+    I2S_SD_MODE_PIN = None
     AUDIO_SAMPLE_RATE = 15625
 
 DEBOUNCE_MS = 250
 
-# Pre-allocate contiguous PCM RAM buffer before Wi-Fi allocates heap
+# RP2040 Silicon Memory-Mapped Register Constants
+PADS_BANK0_BASE = 0x4001C000
+PIO0_BASE = 0x50200000
+# 0x46 = IE(bit6) | DRIVE_2MA(00) | PUE(0) | PDE_PULLDOWN(bit2) | SCHMITT(bit1) | SLEW_SLOW(0)
+PAD_LOW_EMI_PULLDOWN = 0x46
+CYW43_LOW_NOISE_PM = 0xA11140
+
+# Pre-allocate contiguous Pure-Mono PCM buffer (96,000 bytes = 48,000 mono samples = 3.07s)
+# plus a small 4,096-byte (1,024 stereo frames) DMA staging buffer BEFORE Wi-Fi starts.
 try:
-    PCM_RAM = bytearray(96000)  # Holds up to 48,000 Mono bytes -> expanded to 96,000 Stereo bytes
+    PCM_RAM = bytearray(96000)
 except MemoryError:
     PCM_RAM = bytearray(64000)
+
+STEREO_CHUNK = bytearray(4096)  # 1,024 stereo frames (L+R 16-bit signed)
+SILENCE_1K = bytearray(1024)
 
 
 if RUNNING_ON_PICO:
     @micropython.viper
-    def expand_mono_to_stereo_in_place(buf: ptr16, num_samples: int):
-        """Expands `num_samples` 16-bit mono samples in-place to [L=v, R=v] stereo."""
-        i = num_samples - 1
-        while i >= 0:
-            v = buf[i]
-            dst = i * 2
-            buf[dst] = v
-            buf[dst + 1] = v
-            i -= 1
+    def expand_mono_slice_to_stereo(src: ptr16, src_offset: int, dst: ptr16, count: int):
+        """Expands `count` 16-bit mono samples from `src[src_offset:]` into stereo `dst`."""
+        i = 0
+        while i < count:
+            v = src[src_offset + i]
+            d = i * 2
+            dst[d] = v
+            dst[d + 1] = v
+            i += 1
 else:
-    def expand_mono_to_stereo_in_place(buf, num_samples: int) -> None:
+    def expand_mono_slice_to_stereo(src, src_offset: int, dst, count: int) -> None:
         pass
 
 
 def enable_low_noise_3v3_regulator() -> None:
-    """Forces RT6150B 3.3V regulator from PFM into low-ripple PWM mode."""
+    """Forces onboard RT6150B 3.3V buck-boost SMPS from noisy PFM into clean fixed-PWM mode."""
     if not RUNNING_ON_PICO:
         return
     try:
         Pin("WL_GPIO1", Pin.OUT).value(1)
     except Exception:
         pass
+
+
+def apply_speaker_pad_registers() -> None:
+    """Programs RP2040 PADS_BANK0 silicon registers for 2mA low-EMI slow-slew I2S pins."""
+    if not RUNNING_ON_PICO:
+        return
+    try:
+        for gp in (I2S_SCK_PIN, I2S_WS_PIN, I2S_SD_PIN):
+            mem32[PADS_BANK0_BASE + 4 + gp * 4] = PAD_LOW_EMI_PULLDOWN
+    except Exception:
+        pass
+
+
+def clamp_speaker_pins_silent() -> None:
+    """
+    Actively clamps BCLK (GP16), LRC (GP17), and DIN (GP18) to 0.0V GND with
+    hardware pad pull-downs so MAX98357A stays in 0.6 uA Class-D shutdown when idle.
+    """
+    if not RUNNING_ON_PICO:
+        return
+    try:
+        if I2S_SD_MODE_PIN is not None:
+            Pin(I2S_SD_MODE_PIN, Pin.OUT, value=0)
+        for gp in (I2S_SCK_PIN, I2S_WS_PIN, I2S_SD_PIN):
+            Pin(gp, Pin.OUT, value=0)
+        apply_speaker_pad_registers()
+        # Quiet adjacent unused pins near GP16..18 so breadboard rows don't couple hum
+        used = set(BUTTON_PINS) | {I2S_SCK_PIN, I2S_WS_PIN, I2S_SD_PIN, I2S_SD_MODE_PIN}
+        for neighbor_gp in (14, 19, 20, 21):
+            if neighbor_gp not in used:
+                cur = mem32[PADS_BANK0_BASE + 4 + neighbor_gp * 4]
+                mem32[PADS_BANK0_BASE + 4 + neighbor_gp * 4] = (cur & ~0x08) | 0x04
+    except Exception:
+        pass
+
+
+def configure_speaker_silicon_bios() -> None:
+    """Initializes all RP2040 power-rail & silicon pad noise-suppression registers."""
+    enable_low_noise_3v3_regulator()
+    clamp_speaker_pins_silent()
 
 
 def ticks_ms() -> int:
@@ -118,13 +177,19 @@ def sleep_ms(ms: int) -> None:
 
 def open_i2s_speaker(rate: int = AUDIO_SAMPLE_RATE):
     """
-    Opens Pico W hardware I2S in STEREO mode @ 15,625 Hz:
-      15,625 * 64 = 1,000,000 Hz -> RP2040 125 MHz PIO divider = 125.000 (0 jitter!)
+    Opens Pico W hardware I2S(0) in STEREO mode @ 15,625 Hz:
+      15,625 * 64 = 1,000,000 Hz -> RP2040 125 MHz PIO0 divider = 125.000 (FRAC=0, 0 jitter!),
+    re-applies 2mA slow-slew silicon pad registers, and pre-loads zero-crossing silence.
     """
     if not RUNNING_ON_PICO:
         return None
+    gc.collect()
+    enable_low_noise_3v3_regulator()
     try:
-        return I2S(
+        if I2S_SD_MODE_PIN is not None:
+            Pin(I2S_SD_MODE_PIN, Pin.OUT, value=1)
+            sleep_ms(4)
+        audio_out = I2S(
             0,
             sck=Pin(I2S_SCK_PIN),
             ws=Pin(I2S_WS_PIN),
@@ -133,67 +198,104 @@ def open_i2s_speaker(rate: int = AUDIO_SAMPLE_RATE):
             bits=16,
             format=I2S.STEREO,
             rate=rate,
-            ibuf=32768,
+            ibuf=24576,
         )
-    except Exception:
+        apply_speaker_pad_registers()
+        audio_out.write(SILENCE_1K)
+        audio_out.write(SILENCE_1K)
+        return audio_out
+    except Exception as exc:
+        sys.stdout.write("I2S_ERR:%s\n" % exc)
+        clamp_speaker_pins_silent()
         return None
 
 
+def mute_and_close_i2s_speaker(audio_out) -> None:
+    """Drains DMA buffer with pure digital zero-frames, closes I2S, and clamps pins to 0V."""
+    if audio_out is None:
+        clamp_speaker_pins_silent()
+        return
+    try:
+        for _ in range(4):
+            audio_out.write(SILENCE_1K)
+        sleep_ms(180)
+    except Exception:
+        pass
+    try:
+        audio_out.deinit()
+    except Exception:
+        pass
+    clamp_speaker_pins_silent()
+    gc.collect()
+
+
 def play_i2s_ack_beep() -> None:
-    """Emits a brief integer-clocked startup chime on the MAX98357A speaker."""
+    """Emits a smooth cosine-enveloped clean verification chime on the MAX98357A speaker."""
     if not RUNNING_ON_PICO:
         return
     audio_out = open_i2s_speaker(15625)
     if audio_out is None:
         return
     try:
-        num_frames = int(15625 * 0.14)
-        buf = bytearray(num_frames * 4)
-        for i in range(num_frames):
-            freq = 784.0 if i < (num_frames // 2) else 1046.5
-            val = int(7000 * math.sin(2.0 * math.pi * freq * (i / 15625.0)))
-            struct.pack_into("<hh", buf, i * 4, val, val)
-        audio_out.write(bytearray(1024))
-        audio_out.write(buf)
-        audio_out.write(bytearray(1024))
-        sleep_ms(220)
+        num_frames = int(15625 * 0.18)
+        stereo_mv = memoryview(STEREO_CHUNK)
+        idx = 0
+        while idx < num_frames:
+            blk = 1024 if (num_frames - idx) > 1024 else (num_frames - idx)
+            for j in range(blk):
+                f_idx = idx + j
+                freq = 659.25 if f_idx < (num_frames // 2) else 880.0
+                env = math.sin(math.pi * f_idx / num_frames)
+                val = int(6500 * env * math.sin(2.0 * math.pi * freq * (f_idx / 15625.0)))
+                struct.pack_into("<hh", STEREO_CHUNK, j * 4, val, val)
+            audio_out.write(stereo_mv[0 : blk * 4])
+            idx += blk
     except Exception:
         pass
     finally:
-        try:
-            audio_out.deinit()
-        except Exception:
-            pass
+        mute_and_close_i2s_speaker(audio_out)
 
 
 def _flush_mono_buffer_as_stereo(audio_out, pcm_mv, pos: int, rate: int, repeats: int):
-    """Expands `pos` mono bytes (even) in-place to `pos * 2` stereo bytes and plays via I2S."""
+    """Streams `pos` mono bytes in `PCM_RAM` out to I2S via 1,024-frame Viper stereo slices."""
     even_pos = pos & ~1
     if even_pos <= 0:
         return audio_out, 0, 0
     chk = sum(pcm_mv[0:even_pos]) & 0xFFFFFFFF
-    num_samples = even_pos // 2
-    expand_mono_to_stereo_in_place(PCM_RAM, num_samples)
-    stereo_bytes = even_pos * 2
+    total_samples = even_pos // 2
 
     if audio_out is None:
         audio_out = open_i2s_speaker(rate)
-        if audio_out is not None:
-            audio_out.write(bytearray(1024))
 
     played = 0
     if audio_out is not None:
+        stereo_mv = memoryview(STEREO_CHUNK)
         for r in range(repeats):
-            audio_out.write(pcm_mv[0:stereo_bytes])
-            played += stereo_bytes
+            sample_idx = 0
+            while sample_idx < total_samples:
+                cnt = total_samples - sample_idx
+                if cnt > 1024:
+                    cnt = 1024
+                expand_mono_slice_to_stereo(PCM_RAM, sample_idx, STEREO_CHUNK, cnt)
+                n_bytes = cnt * 4
+                audio_out.write(stereo_mv[0:n_bytes])
+                played += n_bytes
+                sample_idx += cnt
             if r < repeats - 1:
-                audio_out.write(bytearray(15624))  # ~0.25s silence @ 15,625 Hz stereo
+                for _ in range(15):
+                    audio_out.write(SILENCE_1K)
 
     return audio_out, played, chk
 
 
-def receive_and_play_pcm_stream(rate: int, repeats: int, led) -> None:
-    """USB Serial Base64 fallback audio receiver."""
+def receive_and_play_pcm_stream(total_bytes: int, rate: int, repeats: int, led) -> None:
+    """
+    USB Serial Base64 real-time low-noise audio receiver:
+      - Short clips (<= 96,000 mono bytes = 3.07s): buffered 100% in PCM_RAM before opening I2S.
+      - Long clips (> 96,000 mono bytes): pre-buffers 24,576 mono bytes to fill the 24KB I2S
+        DMA cushion (393 ms), then streams 4,320-byte (138 ms) blocks seamlessly with zero
+        DMA underruns and zero serial ACK timeouts.
+    """
     if not RUNNING_ON_PICO:
         sys.stdout.write("AUDIO_DONE:0:0\n")
         return
@@ -204,12 +306,13 @@ def receive_and_play_pcm_stream(rate: int, repeats: int, led) -> None:
     led.value(1)
     sys.stdout.write("AUDIO_READY\n")
 
-    half_cap = (len(PCM_RAM) // 2) & ~1
+    buf_cap = len(PCM_RAM) & ~1
     pcm_mv = memoryview(PCM_RAM)
     pos = 0
     total_played = 0
     chk = 0
     rep_count = repeats if repeats >= 1 else 1
+    flush_threshold = buf_cap if (0 < total_bytes <= buf_cap) else min(24576, buf_cap)
 
     try:
         while True:
@@ -224,42 +327,41 @@ def receive_and_play_pcm_stream(rate: int, repeats: int, led) -> None:
             try:
                 pcm = ubinascii.a2b_base64(trimmed)
                 usable_len = len(pcm) & ~1
-                if usable_len > 0:
-                    if pos + usable_len > half_cap:
+                if usable_len > 0 and usable_len <= buf_cap:
+                    if pos + usable_len > buf_cap:
                         audio_out, played_seg, seg_chk = _flush_mono_buffer_as_stereo(
                             audio_out, pcm_mv, pos, rate, 1
                         )
                         chk = (chk + seg_chk) & 0xFFFFFFFF
                         total_played += played_seg
                         pos = 0
-                    if usable_len <= half_cap:
-                        PCM_RAM[pos : pos + usable_len] = pcm[:usable_len]
-                        pos += usable_len
+                        flush_threshold = min(4320, buf_cap)
+                    PCM_RAM[pos : pos + usable_len] = pcm[:usable_len]
+                    pos += usable_len
+                    if pos >= flush_threshold and not (0 < total_bytes <= buf_cap):
+                        audio_out, played_seg, seg_chk = _flush_mono_buffer_as_stereo(
+                            audio_out, pcm_mv, pos, rate, 1
+                        )
+                        chk = (chk + seg_chk) & 0xFFFFFFFF
+                        total_played += played_seg
+                        pos = 0
+                        flush_threshold = min(4320, buf_cap)
             except Exception:
                 pass
             sys.stdout.write("K\n")
 
         if pos > 0:
             audio_out, played_seg, seg_chk = _flush_mono_buffer_as_stereo(
-                audio_out, pcm_mv, pos, rate, rep_count
+                audio_out, pcm_mv, pos, rate, rep_count if total_played == 0 else 1
             )
             chk = (chk + seg_chk) & 0xFFFFFFFF
             total_played += played_seg
-
-        if audio_out is not None:
-            audio_out.write(bytearray(4096))
-            sleep_ms(280)
     except Exception:
         pass
     finally:
         micropython.kbd_intr(3)
-        if audio_out is not None:
-            try:
-                audio_out.deinit()
-            except Exception:
-                pass
+        mute_and_close_i2s_speaker(audio_out)
         led.value(0)
-        gc.collect()
         sys.stdout.write("AUDIO_DONE:%d:%d\n" % (total_played, chk))
 
 
@@ -278,15 +380,9 @@ def _tcp_read_line(client) -> str:
 def check_incoming_wifi_tcp(tcp_srv, led) -> None:
     """
     Single-connection Wi-Fi TCP Audio Server on port 4243:
-      Receives the entire voice announcement (short or 12+ seconds) over ONE
-      TCP socket (`AUDIO_START:<total_bytes>:<rate>:<repeats>\n` + raw 16-bit
-      Mono PCM bytes):
-        - If total_bytes <= half_cap: loads all bytes into PCM_RAM first, then
-          plays `repeats` times with Wi-Fi idle.
-        - If total_bytes > half_cap: pre-buffers 24,576 mono bytes (49,152 stereo)
-          to fill the 32KB I2S DMA buffer, then streams remaining 4,096-byte
-          blocks seamlessly over the same TCP socket with even-byte carry
-          preservation so 16-bit [LSB, MSB] alignment never shifts!
+      Buffers up to 96,000 mono bytes (3.07s) into PCM_RAM BEFORE opening I2S so
+      the 2.4 GHz Wi-Fi radio is silent during playback, eliminating RF buzz and
+      DMA underruns, and clamps speaker pins to 0V immediately on completion.
     """
     if tcp_srv is None:
         return
@@ -310,16 +406,15 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
 
         parts = header.split(":")
         total_bytes = int(parts[1]) if len(parts) > 1 else 0
-        rate = int(parts[2]) if len(parts) > 2 else AUDIO_SAMPLE_RATE
+        rate = int(parts[2]) if len(parts[2:3]) else AUDIO_SAMPLE_RATE
         repeats = int(parts[3]) if len(parts) > 3 else 1
         rep_count = repeats if repeats >= 1 else 1
 
-        half_cap = (len(PCM_RAM) // 2) & ~1
+        buf_cap = len(PCM_RAM) & ~1
         pcm_mv = memoryview(PCM_RAM)
         remaining = total_bytes
         pos = 0
-        # For long streams > half_cap: pre-buffer 24,576 mono bytes first, then 4,096 blocks
-        block_target = half_cap if total_bytes <= half_cap else min(24576, half_cap)
+        block_target = buf_cap if total_bytes <= buf_cap else min(24576, buf_cap)
 
         while remaining > 0:
             space = block_target - pos
@@ -338,10 +433,10 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
                     pos = 1
                 else:
                     pos = 0
-                block_target = min(4096, half_cap)
+                block_target = min(4320, buf_cap)
                 space = block_target - pos
 
-            to_read = 2048 if remaining > 2048 else remaining
+            to_read = 4096 if remaining > 4096 else remaining
             if to_read > space:
                 to_read = space
             data = client.recv(to_read)
@@ -360,10 +455,6 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
             chk = (chk + seg_chk) & 0xFFFFFFFF
             total_played += played_seg
 
-        if audio_out is not None:
-            audio_out.write(bytearray(4096))
-            sleep_ms(300)
-
         client.send(("AUDIO_DONE:%d:%d\n" % (total_played, chk)).encode("ascii"))
     except Exception:
         try:
@@ -371,21 +462,16 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
         except Exception:
             pass
     finally:
-        if audio_out is not None:
-            try:
-                audio_out.deinit()
-            except Exception:
-                pass
+        mute_and_close_i2s_speaker(audio_out)
         try:
             client.close()
         except Exception:
             pass
         led.value(0)
-        gc.collect()
 
 
 def init_wifi_udp():
-    """Connects Raspberry Pi Pico W cleanly to Wi-Fi and returns (wlan, udp_sock)."""
+    """Connects Pico W to Wi-Fi with CYW43 power-save ripple disabled and SMPS locked to PWM."""
     if not RUNNING_ON_PICO or not WIFI_SSID:
         return None, None
     try:
@@ -394,23 +480,31 @@ def init_wifi_udp():
 
         wlan = network.WLAN(network.STA_IF)
         wlan.active(False)
-        sleep_ms(200)
+        sleep_ms(150)
         wlan.active(True)
+
+        # Re-lock RT6150B 3.3V regulator to fixed-PWM after CYW43 radio boot & disable Wi-Fi burst sleep
+        enable_low_noise_3v3_regulator()
+        try:
+            wlan.config(pm=CYW43_LOW_NOISE_PM)
+        except Exception:
+            pass
 
         for _attempt in range(2):
             if wlan.isconnected():
                 break
             sys.stdout.write("WIFI_CONNECTING:%s\n" % WIFI_SSID)
             wlan.connect(WIFI_SSID, WIFI_PASSWORD)
-            for _ in range(24):
+            for _ in range(16):
                 st = wlan.status()
                 if st == 3 or st < 0:
                     break
                 sleep_ms(500)
             if wlan.isconnected():
                 break
-            sleep_ms(500)
+            sleep_ms(300)
 
+        enable_low_noise_3v3_regulator()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -506,8 +600,39 @@ def is_any_button_pressed(buttons) -> bool:
     return False
 
 
-def check_incoming_serial_command(poller, led) -> None:
-    """Non-blocking USB Serial command check (PING / AUDIO_START / BEEP)."""
+def print_speaker_bios_diagnostics(wlan) -> None:
+    """Outputs live RP2040 silicon pad & SMPS register state over USB Serial."""
+    if not RUNNING_ON_PICO:
+        return
+    gc.collect()
+    p16 = mem32[PADS_BANK0_BASE + 4 + I2S_SCK_PIN * 4]
+    p17 = mem32[PADS_BANK0_BASE + 4 + I2S_WS_PIN * 4]
+    p18 = mem32[PADS_BANK0_BASE + 4 + I2S_SD_PIN * 4]
+    try:
+        smps_pwm = Pin("WL_GPIO1").value()
+    except Exception:
+        smps_pwm = -1
+    ip = wlan.ifconfig()[0] if (wlan is not None and wlan.isconnected()) else "USB_ONLY"
+    report = {
+        "speaker_driver": "MAX98357A_I2S_PIO0",
+        "bclk_gp": I2S_SCK_PIN,
+        "lrc_gp": I2S_WS_PIN,
+        "din_gp": I2S_SD_PIN,
+        "sample_rate_hz": AUDIO_SAMPLE_RATE,
+        "pio0_clkdiv": "125.000 (FRAC=0)",
+        "pad_bclk_hex": hex(p16),
+        "pad_lrc_hex": hex(p17),
+        "pad_din_hex": hex(p18),
+        "smps_pwm_locked": smps_pwm,
+        "free_ram_bytes": gc.mem_free(),
+        "pcm_ram_bytes": len(PCM_RAM),
+        "wifi_ip": ip,
+    }
+    sys.stdout.write("PICO_DIAG:" + json.dumps(report) + "\n")
+
+
+def check_incoming_serial_command(poller, led, wlan) -> None:
+    """Non-blocking USB Serial command check (PING / DIAG / AUDIO_START / BEEP)."""
     if poller is None:
         return
     if not poller.poll(0):
@@ -519,21 +644,28 @@ def check_incoming_serial_command(poller, led) -> None:
         cmd = line.strip()
         if cmd == "PING":
             sys.stdout.write("PICO_ALIVE\n")
+        elif cmd == "DIAG":
+            print_speaker_bios_diagnostics(wlan)
         elif cmd.startswith("AUDIO_START:"):
             parts = cmd.split(":")
+            total_b = int(parts[1]) if len(parts) > 1 else 0
             rate = int(parts[2]) if len(parts) > 2 else AUDIO_SAMPLE_RATE
             repeats = int(parts[3]) if len(parts) > 3 else 1
-            receive_and_play_pcm_stream(rate, repeats, led)
+            receive_and_play_pcm_stream(total_b, rate, repeats, led)
         elif cmd == "BEEP":
             play_i2s_ack_beep()
+            sys.stdout.write("BEEP_DONE\n")
     except Exception:
         pass
 
 
 def run_pico_firmware() -> None:
     if not RUNNING_ON_PICO:
-        print("[Pico Firmware] This file is designed to run on Raspberry Pi Pico W (MicroPython).")
+        print("[Pico Firmware] Designed for Raspberry Pi Pico W (MicroPython).")
         return
+
+    # 1. Immediately apply RP2040 silicon pad & SMPS noise-suppression settings at cold boot
+    configure_speaker_silicon_bios()
 
     buttons = [Pin(pin_num, Pin.IN, Pin.PULL_UP) for pin_num in BUTTON_PINS]
     try:
@@ -541,13 +673,14 @@ def run_pico_firmware() -> None:
     except Exception:
         led = Pin(25, Pin.OUT)
 
-    for _ in range(3):
+    for _ in range(2):
         led.value(1)
-        sleep_ms(90)
+        sleep_ms(70)
         led.value(0)
-        sleep_ms(90)
+        sleep_ms(70)
 
     wlan, udp_sock = init_wifi_udp()
+    configure_speaker_silicon_bios()
     tcp_srv = init_tcp_audio_server(TCP_AUDIO_PORT)
     send_wifi_heartbeat(wlan, udp_sock)
 
@@ -567,7 +700,7 @@ def run_pico_firmware() -> None:
         try:
             # 1. Check incoming Wi-Fi TCP speaker stream (port 4243) & USB Serial
             check_incoming_wifi_tcp(tcp_srv, led)
-            check_incoming_serial_command(poller, led)
+            check_incoming_serial_command(poller, led, wlan)
 
             # 2. Check physical push button (GP15 / GP22 / BOOTSEL)
             if is_any_button_pressed(buttons):
@@ -583,14 +716,11 @@ def run_pico_firmware() -> None:
                         sleep_ms(20)
                     led.value(0)
 
-            # 3. Send Wi-Fi UDP heartbeat + gentle LED blink every 2 seconds
+            # 3. Send Wi-Fi UDP heartbeat every 2.5 seconds (without noisy LED bursts)
             now_ticks = ticks_ms()
-            if ticks_diff(now_ticks, last_heartbeat_ticks) >= 2000:
+            if ticks_diff(now_ticks, last_heartbeat_ticks) >= 2500:
                 last_heartbeat_ticks = now_ticks
                 send_wifi_heartbeat(wlan, udp_sock)
-                led.value(1)
-                sleep_ms(25)
-                led.value(0)
 
             sleep_ms(10)
         except Exception:

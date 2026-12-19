@@ -264,30 +264,40 @@ class ArabicSpeechEngine:
             if raw_arr.size < 64:
                 return False
 
+            # 0. Remove any DC offset before resampling
+            raw_arr -= float(np.mean(raw_arr))
+
             # 1. Exact rational anti-aliased resampling: 24,000 * (125 / 192) = 15,625 Hz
             arr = resample_poly(raw_arr, 125, 192)
 
-            # 2. Zero-phase 300-3400 Hz speech bandpass filter
-            b, a = butter(2, [300.0, 3400.0], btype="bandpass", fs=target_rate)
+            # 2. Zero-phase 4th-order 155-6500 Hz MAX98357A speaker protection filter:
+            #    - Cuts <155 Hz sub-bass cone-excursion rattle/buzz on small 4/8-ohm speakers
+            #    - Preserves warm 155-300 Hz natural voice fundamentals & crisp 3.4-6.5 kHz consonants
+            b, a = butter(4, [155.0, 6500.0], btype="bandpass", fs=target_rate)
             filtered = filtfilt(b, a, arr)
 
-            # 3. Soft silence noise gate (suppresses pauses < 4% of speech envelope)
+            # 3. Smooth silence noise gate (dead-zeros pauses < 2.5% of speech envelope)
             win = 312  # ~20 ms @ 15,625 Hz
             env = np.convolve(np.abs(filtered), np.ones(win, dtype=np.float32) / win, mode="same")
             env_peak = float(np.max(env)) or 1.0
-            gate = np.clip((env - 0.02 * env_peak) / (0.04 * env_peak), 0.0, 1.0)
+            gate = np.clip((env - 0.018 * env_peak) / (0.035 * env_peak), 0.0, 1.0)
             gated = filtered * gate
 
-            # 4. Smooth 20 ms cosine fade-in and fade-out
-            fade_len = min(312, gated.size // 4)
+            # 4. Smooth 25 ms raised-cosine zero-click fade-in and fade-out
+            fade_len = min(390, gated.size // 4)
             if fade_len > 0:
                 ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(fade_len, dtype=np.float32) / fade_len))
                 gated[:fade_len] *= ramp
                 gated[-fade_len:] *= ramp[::-1]
 
-            # 5. Linear peak normalization to 7,000 (clean headroom for 3.3V MAX98357A)
+            # 5. Soft-knee speaker protection limiter + TPDF 1-LSB dither (masked on silence)
             peak = float(np.max(np.abs(gated))) or 1.0
-            scaled = np.clip(gated * (7000.0 / peak), -32767.0, 32767.0).astype("<i2")
+            normed = gated / peak
+            soft_limited = np.tanh(1.25 * normed) / math.tanh(1.25)
+            rng = np.random.default_rng(42)
+            tpdf_dither = (rng.random(soft_limited.shape, dtype=np.float32) - rng.random(soft_limited.shape, dtype=np.float32))
+            active_mask = (gate > 0.01).astype(np.float32)
+            scaled = np.clip(soft_limited * 10500.0 + (tpdf_dither * active_mask), -32767.0, 32767.0).astype("<i2")
             pcm_bytes = scaled.tobytes()
 
             if self._generation != gen:
@@ -329,10 +339,10 @@ class ArabicSpeechEngine:
                 gen = self._generation
                 self._idle.clear()
 
-            # 1. Stream to Pico W I2S Speaker ONLY if explicitly enabled in config
+            # 1. Stream to Pico W MAX98357A I2S Speaker when connected (falls back to Laptop Speaker if offline)
             if getattr(config, "PLAY_VOICE_ON_PICO_SPEAKER_ONLY", False) and self.pico_serial_handler is not None:
-                self._stream_audio_file_to_pico(path, gen)
-                continue
+                if self._stream_audio_file_to_pico(path, gen):
+                    continue
 
             # 2. Play directly from the Laptop Speaker (Windows MCI + winsound fallback)
             seq += 1

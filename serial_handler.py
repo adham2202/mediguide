@@ -417,97 +417,92 @@ class PicoSerialHandler:
 
                 ser = self.serial_conn
                 prev_timeout = ser.timeout
-                seg_max = 44000  # <= half of 96,000-byte PCM_RAM so in-place stereo expansion fits cleanly
-                total_played_all = 0
-                all_crc_ok = True
+                # Single continuous AUDIO_START..AUDIO_END session (Pico W buffers up to 96KB mono
+                # in RAM before opening I2S, and keeps one continuous I2S stream if longer)
+                seg = pcm_bytes[:-1] if (len(pcm_bytes) & 1) else pcm_bytes
+                if not seg:
+                    return False
                 try:
-                    for seg_start in range(0, len(pcm_bytes), seg_max):
-                        seg = pcm_bytes[seg_start : seg_start + seg_max]
-                        if len(seg) & 1:
-                            seg = seg[:-1]
-                        if not seg:
-                            continue
+                    expected_chk = sum(seg) & 0xFFFFFFFF
+                    ser.timeout = 1.5
+                    ser.reset_input_buffer()
+                    header = f"AUDIO_START:{len(seg)}:{sample_rate}:{repeats}\n".encode("ascii")
+                    ser.write(header)
+                    ser.flush()
 
-                        expected_chk = sum(seg) & 0xFFFFFFFF
-                        ser.timeout = 1.5
-                        ser.reset_input_buffer()
-                        header = f"AUDIO_START:{len(seg)}:{sample_rate}:{repeats}\n".encode("ascii")
-                        ser.write(header)
+                    ready = False
+                    for _ in range(6):
+                        line = ser.readline()
+                        if not line:
+                            break
+                        if b"AUDIO_READY" in line:
+                            ready = True
+                            break
+
+                    if not ready:
+                        return False
+
+                    # Send 540-byte PCM chunks as 720-char Base64 ASCII lines
+                    # (guaranteed 16-bit [LSB, MSB] alignment, fits 1024-byte USB CDC RX ringbuf)
+                    chunk_size = 540
+                    offset = 0
+                    seg_len = len(seg)
+                    ser.timeout = 6.0
+                    while offset < seg_len:
+                        if cancel_check and cancel_check():
+                            break
+                        chunk = seg[offset : offset + chunk_size]
+                        if len(chunk) & 1:
+                            chunk = chunk[:-1]
+                        if not chunk:
+                            break
+                        b64_line = base64.b64encode(chunk) + b"\n"
+                        ser.write(b64_line)
                         ser.flush()
+                        offset += len(chunk)
 
-                        ready = False
-                        for _ in range(5):
-                            line = ser.readline()
-                            if not line:
-                                break
-                            if b"AUDIO_READY" in line:
-                                ready = True
-                                break
+                        ack_line = ser.readline()
+                        if b"BUTTON_PRESSED" in ack_line:
+                            self._emit_trigger(source=f"USB Serial ({self.detected_port})")
 
-                        if not ready:
-                            return False
+                    ser.write(b"AUDIO_END\n")
+                    ser.flush()
 
-                        # Send 360-byte PCM chunks as 480-char Base64 ASCII lines
-                        # (guaranteed 16-bit [LSB, MSB] alignment, <= 1024-byte USB RX ringbuf)
-                        chunk_size = 360
-                        offset = 0
-                        seg_len = len(seg)
-                        ser.timeout = 2.5
-                        while offset < seg_len:
-                            chunk = seg[offset : offset + chunk_size]
-                            if len(chunk) & 1:
-                                chunk = chunk[:-1]
-                            if not chunk:
-                                break
-                            b64_line = base64.b64encode(chunk) + b"\n"
-                            ser.write(b64_line)
-                            ser.flush()
-                            offset += len(chunk)
+                    seg_dur_sec = (seg_len / (sample_rate * 2)) * max(repeats, 1)
+                    ser.timeout = max(6.0, seg_dur_sec + 5.0)
+                    played_bytes = 0
+                    pico_chk = -1
+                    got_done = False
+                    for _ in range(8):
+                        done_line = ser.readline()
+                        if not done_line:
+                            break
+                        text_line = done_line.decode("utf-8", errors="ignore").strip()
+                        if text_line.startswith("AUDIO_DONE"):
+                            got_done = True
+                            parts = text_line.split(":")
+                            if len(parts) >= 2:
+                                try:
+                                    played_bytes = int(parts[1])
+                                except ValueError:
+                                    played_bytes = 0
+                            if len(parts) >= 3:
+                                try:
+                                    pico_chk = int(parts[2])
+                                except ValueError:
+                                    pico_chk = -1
+                            break
 
-                            ack_line = ser.readline()
-                            if b"BUTTON_PRESSED" in ack_line:
-                                self._emit_trigger(source=f"USB Serial ({self.detected_port})")
+                    crc_ok = (pico_chk == expected_chk)
+                    if not got_done or played_bytes <= 0:
+                        return False
 
-                        ser.write(b"AUDIO_END\n")
-                        ser.flush()
-
-                        seg_dur_sec = (seg_len / (sample_rate * 2)) * max(repeats, 1)
-                        ser.timeout = max(5.0, seg_dur_sec + 4.0)
-                        played_bytes = 0
-                        pico_chk = -1
-                        got_done = False
-                        for _ in range(5):
-                            done_line = ser.readline()
-                            if not done_line:
-                                break
-                            text_line = done_line.decode("utf-8", errors="ignore").strip()
-                            if text_line.startswith("AUDIO_DONE"):
-                                got_done = True
-                                parts = text_line.split(":")
-                                if len(parts) >= 2:
-                                    try:
-                                        played_bytes = int(parts[1])
-                                    except ValueError:
-                                        played_bytes = 0
-                                if len(parts) >= 3:
-                                    try:
-                                        pico_chk = int(parts[2])
-                                    except ValueError:
-                                        pico_chk = -1
-                                break
-
-                        crc_ok = (pico_chk == expected_chk)
-                        all_crc_ok = all_crc_ok and crc_ok
-                        total_played_all += played_bytes
-                        if not got_done or played_bytes <= 0:
-                            return False
-
-                    dur = round((len(pcm_bytes) / (sample_rate * 2)) * max(repeats, 1), 2)
+                    dur = round((len(seg) / (sample_rate * 2)) * max(repeats, 1), 2)
                     print(
-                        f"[Pico W Speaker] Streamed {len(pcm_bytes)} PCM bytes x{repeats} ({dur}s @ {sample_rate}Hz) "
-                        f"-> PlayedBytes={total_played_all}, CRC_MATCH={all_crc_ok} on {self.detected_port}"
+                        f"[Pico W Speaker] Streamed {len(seg)} PCM bytes x{repeats} ({dur}s @ {sample_rate}Hz) "
+                        f"-> PlayedBytes={played_bytes}, CRC_MATCH={crc_ok} on {self.detected_port}"
                     )
-                    return total_played_all > 0 and all_crc_ok
+                    return played_bytes > 0 and crc_ok
                 finally:
                     ser.timeout = prev_timeout
         except Exception as exc:

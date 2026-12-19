@@ -194,14 +194,14 @@ def _on_pico_button_pressed() -> None:
         pico_scan_in_progress = False
 
 
-# Connect Raspberry Pi Pico W over Wi-Fi / Mobile Hotspot (UDP port 4242)
-# and play all voice announcements & reminders from the Laptop Speaker.
+# Connect Raspberry Pi Pico W over both USB Serial (AUTO) & Wi-Fi Hotspot (UDP 4242 / TCP 4243)
+# and route DSP-cleaned voice announcements to the Pico W MAX98357A I2S speaker.
 pico_handler = PicoSerialHandler(
-    port="NONE",
+    port=config.PICO_SERIAL_PORT,
     on_button_pressed=_on_pico_button_pressed,
     enable_udp=True,
 )
-speech_engine.pico_serial_handler = None
+speech_engine.pico_serial_handler = pico_handler
 
 
 @app.on_event("startup")
@@ -709,12 +709,18 @@ def api_get_response_logs():
 
 @app.get("/api/pico-status")
 def api_get_pico_status():
-    """Returns live Pico W Wi-Fi status, latest scan result, and live medication reminders."""
+    """Returns live Pico W Wi-Fi/USB status, latest scan result, and live medication reminders."""
+    st = pico_handler.get_status()
+    spk = (
+        "Pico W I2S Speaker"
+        if (st.get("wifi_connected") or st.get("usb_connected")) and config.PLAY_VOICE_ON_PICO_SPEAKER_ONLY
+        else "Laptop Speaker"
+    )
     return {
         "in_progress": pico_scan_in_progress,
         "scan_seq": pico_scan_seq,
-        "pico": pico_handler.get_status(),
-        "speaker_mode": "Laptop Speaker",
+        "pico": st,
+        "speaker_mode": spk,
         "last_scan": last_pico_scan_result,
         "reminder_seq": reminder_seq,
         "last_reminder": last_reminder_event,

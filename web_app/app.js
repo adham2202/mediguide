@@ -979,16 +979,17 @@ async function pollPicoHardwareStatus() {
         const data = await resp.json();
 
         const pico = data.pico || {};
+        const spkLabel = data.speaker_mode || "Pico W I2S Speaker";
         if (pico.wifi_connected && pico.wifi_ip) {
             cloudStatusText.dataset.hwActive = "1";
-            cloudStatusText.textContent = `Pico W (${pico.wifi_ip}) · Laptop Speaker`;
+            cloudStatusText.textContent = `Pico W (${pico.wifi_ip}) · ${spkLabel}`;
         } else if (pico.usb_connected && pico.usb_port) {
             cloudStatusText.dataset.hwActive = "1";
-            cloudStatusText.textContent = `Pico W (${pico.usb_port}) · Laptop Speaker`;
+            cloudStatusText.textContent = `Pico W (${pico.usb_port}) · ${spkLabel}`;
         } else if (data.speaker_mode === "Vercel Cloud Portal") {
             cloudStatusText.textContent = "Cloud Connected";
         } else {
-            cloudStatusText.textContent = "Laptop Speaker · Pico W Standby";
+            cloudStatusText.textContent = `${spkLabel} · Pico W Standby`;
         }
 
         const rSeq = data.reminder_seq || 0;
