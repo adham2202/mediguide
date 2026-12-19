@@ -24,7 +24,6 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from rapidfuzz import fuzz
 
@@ -373,12 +372,7 @@ def api_test_reminder(medication_id: int):
     announcements = []
     for code in langs:
         info = lang_mod.LANGUAGES.get(code, {})
-        text = lang_mod.build_reminder_message(
-            code,
-            target["name"],
-            target.get("arabic_name") or target["name"],
-            target["scheduled_time"],
-        )
+        text = lang_mod.build_message(code, "reminder", target, now)
         announcements.append({"code": code, "label": info.get("label", code), "text": text})
 
     _reminder_seq += 1
@@ -471,12 +465,7 @@ def api_ocr_match_text(payload: OcrMatchTextRequest):
     if res["matched"] and matched_med:
         for code in langs:
             info = lang_mod.LANGUAGES.get(code, {})
-            txt = lang_mod.build_recognized_message(
-                code,
-                matched_med["name"],
-                matched_med.get("arabic_name") or matched_med["name"],
-                matched_med["scheduled_time"],
-            )
+            txt = lang_mod.build_message(code, "recognized", matched_med, now)
             announcements.append({"code": code, "label": info.get("label", code), "text": txt})
 
         # Compute timing delay against scheduled_time
@@ -502,7 +491,7 @@ def api_ocr_match_text(payload: OcrMatchTextRequest):
     else:
         for code in langs:
             info = lang_mod.LANGUAGES.get(code, {})
-            txt = lang_mod.build_retry_message(code)
+            txt = lang_mod.build_message(code, "retry")
             announcements.append({"code": code, "label": info.get("label", code), "text": txt})
 
     cap_s = round(float(payload.capture_seconds or 0.0), 3)
@@ -548,13 +537,7 @@ def api_local_hardware_only():
     raise HTTPException(
         status_code=501,
         detail=(
-            "Live Laptop Camera, EasyOCR scanning, Laptop Speaker, and Pico W Wi-Fi Hotspot "
+            "Live Laptop Camera, EasyOCR scanning, and Pico W Speaker "
             "run on the local MediGuide server (python web_server.py)."
         ),
     )
-
-
-# Serve the Caregiver Web App static files (index.html, style.css, app.js)
-WEB_APP_DIR = ROOT_DIR / "web_app"
-if WEB_APP_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(WEB_APP_DIR), html=True), name="web_app")

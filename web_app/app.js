@@ -427,6 +427,15 @@ async function openBrowserCameraModal(mode) {
     browserCamVideo.srcObject = activeMediaStream;
 }
 
+async function parseApiJson(resp) {
+    const raw = await resp.text();
+    try {
+        return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+        throw new Error(raw ? raw.slice(0, 140) : `Server error (${resp.status})`);
+    }
+}
+
 if (snapBrowserCamBtn) {
     snapBrowserCamBtn.addEventListener("click", async () => {
         if (!browserCamVideo || !browserCamMode) return;
@@ -439,33 +448,32 @@ if (snapBrowserCamBtn) {
         canvas.height = browserCamVideo.videoHeight || 720;
         const ctx = canvas.getContext("2d");
         ctx.drawImage(browserCamVideo, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/png");
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
         const capSeconds = Number(((performance.now() - tCap) / 1000).toFixed(3));
 
         snapBrowserCamBtn.disabled = true;
         snapBrowserCamBtn.textContent = "Scanning...";
-        browserCamStatus.textContent = "Extracting prescription & updating database...";
+        browserCamStatus.textContent =
+            mode === "paper" ? "Extracting prescription & updating database..." : "Scanning medication box...";
         browserCamStatus.style.color = "#0b6b6e";
 
         try {
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
             if (mode === "paper") {
-                // First try sending high-res frame to Python EasyOCR server (/api/schedule-scan-upload)
-                const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
                 const fd = new FormData();
-                fd.append("file", blob, "camera_prescription.png");
+                fd.append("file", blob, "camera_prescription.jpg");
                 const serverResp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=true`, {
                     method: "POST",
                     body: fd,
                 });
 
                 if (serverResp.ok) {
-                    const serverData = await serverResp.json();
+                    const serverData = await parseApiJson(serverResp);
                     closeBrowserCameraModal();
                     await renderPaperScanResponse(serverData);
                     return;
                 }
 
-                // Cloud fallback (HTTP 501): run in-browser OCR + server prescription parser
                 const { lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
                 const resp = await fetch(`${API_BASE}/schedule-parse-text`, {
                     method: "POST",
@@ -478,11 +486,26 @@ if (snapBrowserCamBtn) {
                         start_time: startWall,
                     }),
                 });
-                const data = await resp.json();
+                const data = await parseApiJson(resp);
                 if (!resp.ok) throw new Error(data.detail || "Paper parse failed.");
                 closeBrowserCameraModal();
                 await renderPaperScanResponse(data);
             } else {
+                // First try local Python EasyOCR + Pico W Speaker (/api/ocr-scan-upload)
+                const fd = new FormData();
+                fd.append("file", blob, "camera_box.jpg");
+                const localResp = await fetch(`${API_BASE}/ocr-scan-upload`, {
+                    method: "POST",
+                    body: fd,
+                });
+                if (localResp.ok) {
+                    const localData = await parseApiJson(localResp);
+                    closeBrowserCameraModal();
+                    renderOcrResult(localData);
+                    return;
+                }
+
+                // Cloud fallback (Vercel HTTP 501): run in-browser OCR + /api/ocr-match-text
                 const { fullText, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
                 const resp = await fetch(`${API_BASE}/ocr-match-text`, {
                     method: "POST",
@@ -495,7 +518,7 @@ if (snapBrowserCamBtn) {
                         start_time: startWall,
                     }),
                 });
-                const data = await resp.json();
+                const data = await parseApiJson(resp);
                 if (!resp.ok) throw new Error(data.detail || "Box verification failed.");
                 closeBrowserCameraModal();
                 renderOcrResult(data);
