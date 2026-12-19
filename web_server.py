@@ -639,52 +639,17 @@ def api_pico_trigger():
 @app.get("/api/metrics")
 def api_get_metrics():
     """
-    Returns all 6 standalone Engineering & AI Performance Metrics:
-      1. Time Response (Button Press -> Voice Released)
-      2. System Accuracy (%)
-      3. AI Accuracy (%)
-      4. AI Precision (%)
-      5. Specificity (%)
-      6. Reminder Drift
+    Returns live Time Response and Reminder Drift metrics:
+      1. Time Response (Button Press -> Voice Released, Start: HH:MM:SS to HH:MM:SS)
+      2. Reminder Drift (Scheduled vs Triggered timing drift & adherence)
     """
-    report = metrics_evaluator.compute_all_project_metrics(
-        db, ocr_engine, scheduler, run_live_easyocr=False
-    )
-    if _cached_live_ocr_bench is not None:
-        ml_bench = report["metric_5_specificity"]["ml_benchmark"]
-        ocr_b = _cached_live_ocr_bench
-        overall_prec = round((ocr_b["precision_pct"] + ml_bench["precision_pct"]) / 2.0, 2)
-        report["metric_2_system_accuracy"].update(
-            {
-                "accuracy_pct": ocr_b["accuracy_pct"],
-                "meets_target": ocr_b["accuracy_pct"] >= config.OCR_MATCH_THRESHOLD,
-            }
-        )
-        report["metric_4_ai_precision"].update(
-            {
-                "precision_pct": overall_prec,
-                "false_positives": ocr_b["fp"],
-            }
-        )
-        report["metric_5_specificity"].update(
-            {
-                "specificity_pct": ocr_b["specificity_pct"],
-                "unregistered_boxes_rejected": f"{ocr_b['tn']} / {ocr_b['tn'] + ocr_b['fp']}",
-                "ocr_benchmark": ocr_b,
-            }
-        )
-    return report
-
-
-@app.post("/api/metrics/benchmark")
-def api_run_live_metrics_benchmark():
-    """Runs a fresh end-to-end EasyOCR + ML Classifier benchmark and caches the OCR confusion matrix."""
-    global _cached_live_ocr_bench
-    report = metrics_evaluator.compute_all_project_metrics(
-        db, ocr_engine, scheduler, run_live_easyocr=True
-    )
-    _cached_live_ocr_bench = report["metric_5_specificity"]["ocr_benchmark"]
-    return report
+    return {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "metric_1_response_time": metrics_evaluator.evaluate_response_times(db),
+        "metric_2_reminder_drift": metrics_evaluator.evaluate_adherence_and_reminder(
+            db, scheduler
+        ),
+    }
 
 
 @app.delete("/api/telemetry")

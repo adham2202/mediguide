@@ -18,10 +18,8 @@ const refreshMedsBtn = document.getElementById("refreshMedsBtn");
 const refreshLogsBtn = document.getElementById("refreshLogsBtn");
 const cloudStatusText = document.getElementById("cloudStatusText");
 
-// Live OCR Verifier Elements
+// Live OCR Verifier Elements (Laptop Camera / Pico W Pushbutton)
 const scanCameraBtn = document.getElementById("scanCameraBtn");
-const scanUploadBtn = document.getElementById("scanUploadBtn");
-const boxImageInput = document.getElementById("boxImageInput");
 const ocrResultContainer = document.getElementById("ocrResultContainer");
 const ocrScannedImg = document.getElementById("ocrScannedImg");
 const ocrStatusBadge = document.getElementById("ocrStatusBadge");
@@ -409,38 +407,6 @@ async function triggerCameraCapture() {
 scanCameraBtn.addEventListener("click", triggerCameraCapture);
 
 /**
- * Option B: Upload an image of a medication box and run EasyOCR
- */
-scanUploadBtn.addEventListener("click", async () => {
-    if (!boxImageInput.files || boxImageInput.files.length === 0) {
-        alert("Please select an image file of a medication box first.");
-        return;
-    }
-    const file = boxImageInput.files[0];
-    const formData = new FormData();
-    formData.append("file", file);
-
-    scanUploadBtn.disabled = true;
-    scanUploadBtn.textContent = "Running EasyOCR on Uploaded Photo...";
-    try {
-        const resp = await fetch(`${API_BASE}/ocr-scan-upload`, {
-            method: "POST",
-            body: formData,
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-            throw new Error(data.detail || "Uploaded image OCR failed.");
-        }
-        renderOcrResult(data);
-    } catch (err) {
-        alert(`Upload OCR Error: ${err.message}`);
-    } finally {
-        scanUploadBtn.disabled = false;
-        scanUploadBtn.textContent = "Run OCR on Uploaded Photo";
-    }
-});
-
-/**
  * Paper / Prescription Schedule Scanner (English & Arabic Auto-Capture)
  */
 const scanPaperCameraBtn = document.getElementById("scanPaperCameraBtn");
@@ -732,36 +698,22 @@ saveLangBtn.addEventListener("click", async () => {
 
 loadLanguages();
 
-// Section 5: System & AI Performance Metrics
+// Section 5: Time Response & Time Drift
 const resetTelemetryBtn = document.getElementById("resetTelemetryBtn");
 const refreshMetricsBtn = document.getElementById("refreshMetricsBtn");
-const runBenchmarkBtn = document.getElementById("runBenchmarkBtn");
 const telemetryTableBody = document.getElementById("telemetryTableBody");
 const m1Value = document.getElementById("m1Value");
 const m1Sub = document.getElementById("m1Sub");
 const m2Value = document.getElementById("m2Value");
 const m2Sub = document.getElementById("m2Sub");
-const m3Value = document.getElementById("m3Value");
-const m3Sub = document.getElementById("m3Sub");
-const m4Value = document.getElementById("m4Value");
-const m4Sub = document.getElementById("m4Sub");
-const m5Value = document.getElementById("m5Value");
-const m5Sub = document.getElementById("m5Sub");
-const m6Value = document.getElementById("m6Value");
-const m6Sub = document.getElementById("m6Sub");
-const metricsBreakdown = document.getElementById("metricsBreakdown");
 
 function renderProjectMetrics(data) {
     const m1 = data.metric_1_response_time || {};
-    const m2 = data.metric_2_system_accuracy || {};
-    const m3 = data.metric_3_ai_accuracy || {};
-    const m4 = data.metric_4_ai_precision || {};
-    const m5 = data.metric_5_specificity || {};
-    const m6 = data.metric_6_reminder_drift || {};
+    const m2 = data.metric_2_reminder_drift || data.metric_6_reminder_drift || {};
 
     if (m1.total_scans > 0 && m1.latest_seconds !== null) {
         m1Value.textContent = `${m1.latest_seconds}s`;
-        m1Value.style.color = m1.latest_seconds <= m1.target_seconds ? "#0d6832" : "#9c5400";
+        m1Value.style.color = m1.latest_seconds <= m1.target_seconds ? "#047857" : "#b45309";
         const winStr = m1.latest_window_str || `Start: ${m1.latest_start_time || "--:--:--"} to ${m1.latest_end_time || "--:--:--"}`;
         m1Sub.innerHTML =
             `<span class="timing-window-pill">${escapeHtml(winStr)}</span><br>` +
@@ -769,52 +721,24 @@ function renderProjectMetrics(data) {
             `Cam: ${m1.avg_capture_seconds}s | OCR: ${m1.avg_ocr_seconds}s | Voice: ${m1.avg_speech_seconds}s`;
     } else {
         m1Value.textContent = "Ready";
-        m1Value.style.color = "#0d6832";
+        m1Value.style.color = "#047857";
         m1Sub.innerHTML =
             `<span class="timing-window-pill">Start: --:--:-- to --:--:--</span><br>` +
             `Awaiting scan trigger (Target: ≤ ${m1.target_seconds || 5.0}s)`;
     }
 
-    m2Value.textContent = `${m2.accuracy_pct}%`;
-    m2Sub.innerHTML =
-        `OCR + RapidFuzz Identification<br>` +
-        `Target: <strong>≥ ${m2.target_pct}%</strong>`;
-
-    m3Value.textContent = `${m3.accuracy_pct}%`;
-    m3Sub.innerHTML =
-        `Random Forest Classifier (n=${m3.sample_count ?? 300} samples)<br>` +
-        `Target: <strong>≥ ${m3.target_pct}%</strong>`;
-
-    m4Value.textContent = `${m4.precision_pct}%`;
-    m4Sub.innerHTML =
-        `False Positives: <strong>${m4.false_positives}</strong><br>` +
-        `Zero false-positive medication verification`;
-
-    m5Value.textContent = `${m5.specificity_pct}%`;
-    m5Sub.innerHTML =
-        `Safety Rejection (TN / TN+FP): <strong>${m5.unregistered_boxes_rejected}</strong><br>` +
-        `Rejects unregistered &amp; unclear boxes (&lt; 80%)`;
-
-    const driftSec = m6.measured_reminder_drift_seconds ?? 0;
-    const driftMin = m6.measured_reminder_drift_minutes ?? 0;
-    const remWin = m6.reminder_window_str || "Start: --:--:00 to --:--:--";
-    m6Value.textContent = `±${driftMin} min (${driftSec}s)`;
-    m6Value.style.color = m6.meets_reminder_requirement !== false ? "#0d6832" : "#b42318";
+    const driftSec = m2.measured_reminder_drift_seconds ?? 0;
+    const driftMin = m2.measured_reminder_drift_minutes ?? 0;
+    const remWin = m2.reminder_window_str || "Start: --:--:00 to --:--:--";
+    m2Value.textContent = `±${driftMin} min (${driftSec}s)`;
+    m2Value.style.color = m2.meets_reminder_requirement !== false ? "#047857" : "#dc2626";
     const adhLine =
-        m6.on_time_adherence_pct !== null && m6.on_time_adherence_pct !== undefined
-            ? `Adherence: <strong>${m6.on_time_adherence_pct}%</strong> (On-Time: ${m6.on_time_count}, Late: ${m6.late_count})`
-            : `Target: ≤ ±${m6.reminder_tolerance_minutes} min (±60s)`;
-    m6Sub.innerHTML =
+        m2.on_time_adherence_pct !== null && m2.on_time_adherence_pct !== undefined
+            ? `Adherence: <strong>${m2.on_time_adherence_pct}%</strong> (On-Time: ${m2.on_time_count}, Late: ${m2.late_count})`
+            : `Target: ≤ ±${m2.reminder_tolerance_minutes ?? 1.0} min (±60s)`;
+    m2Sub.innerHTML =
         `<span class="timing-window-pill">${escapeHtml(remWin)}</span><br>` +
-        `${escapeHtml(m6.reminder_source || "Schedule Drift")} ≤ ±${m6.reminder_tolerance_minutes} min<br>${adhLine}`;
-
-    const ocrB = m5.ocr_benchmark || {};
-    const mlB = m5.ml_benchmark || {};
-    metricsBreakdown.innerHTML =
-        `<strong>Evaluation Mode:</strong> ${escapeHtml(ocrB.mode || "")} | ` +
-        `<strong>OCR Confusion Matrix:</strong> TP=${ocrB.tp ?? 0}, TN=${ocrB.tn ?? 0}, FP=${ocrB.fp ?? 0}, FN=${ocrB.fn ?? 0} | ` +
-        `<strong>ML Validation Set:</strong> ${mlB.sample_count ?? 0} samples | ` +
-        `<strong>Updated:</strong> ${escapeHtml(data.generated_at || "")}`;
+        `${escapeHtml(m2.reminder_source || "Schedule Drift")} ≤ ±${m2.reminder_tolerance_minutes ?? 1.0} min<br>${adhLine}`;
 
     if (telemetryTableBody) {
         const scans = m1.recent_scans || [];
@@ -830,8 +754,8 @@ function renderProjectMetrics(data) {
                     const dur = Number(s.button_to_voice_seconds || 0).toFixed(3);
                     const badgeCls = Number(s.button_to_voice_seconds) <= (m1.target_seconds || 5.0) ? "badge-ontime" : "badge-late";
                     const ocrLabel = s.matched
-                        ? `✅ ${escapeHtml(s.matched_medication || "Matched")} (${s.ocr_confidence}%)`
-                        : `🛡️ Rejected <80% (${s.ocr_confidence}%)`;
+                        ? `Verified: ${escapeHtml(s.matched_medication || "Matched")} (${s.ocr_confidence}%)`
+                        : `Rejected <80% (${s.ocr_confidence}%)`;
                     return `
                         <tr>
                             <td><code>#${s.id}</code></td>
@@ -847,10 +771,9 @@ function renderProjectMetrics(data) {
     }
 }
 
-async function loadProjectMetrics(runBenchmark = false) {
+async function loadProjectMetrics() {
     try {
-        const url = runBenchmark ? `${API_BASE}/metrics/benchmark` : `${API_BASE}/metrics`;
-        const resp = await fetch(url, { method: runBenchmark ? "POST" : "GET" });
+        const resp = await fetch(`${API_BASE}/metrics`);
         if (!resp.ok) return;
         const data = await resp.json();
         renderProjectMetrics(data);
@@ -862,21 +785,12 @@ async function loadProjectMetrics(runBenchmark = false) {
 if (resetTelemetryBtn) {
     resetTelemetryBtn.addEventListener("click", async () => {
         await fetch(`${API_BASE}/telemetry`, { method: "DELETE" });
-        await loadProjectMetrics(false);
+        await loadProjectMetrics();
     });
 }
 
 if (refreshMetricsBtn) {
-    refreshMetricsBtn.addEventListener("click", () => loadProjectMetrics(false));
-}
-if (runBenchmarkBtn) {
-    runBenchmarkBtn.addEventListener("click", async () => {
-        runBenchmarkBtn.disabled = true;
-        runBenchmarkBtn.textContent = "Running Live EasyOCR + ML Benchmark...";
-        await loadProjectMetrics(true);
-        runBenchmarkBtn.disabled = false;
-        runBenchmarkBtn.textContent = "Run Live AI Benchmark";
-    });
+    refreshMetricsBtn.addEventListener("click", () => loadProjectMetrics());
 }
 
 // Initial load & periodic refresh every 5 seconds

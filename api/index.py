@@ -141,39 +141,6 @@ def _compute_cloud_metrics() -> Dict[str, Any]:
     meds = db.get_medications(active_only=True)
     eval_meds = meds if meds else list(DEFAULT_BENCHMARK_MEDS)
 
-    tp = fp = tn = fn = 0
-    for med in eval_meds:
-        name = med["name"]
-        for sample in (
-            f"PHARMA CARE {name} 24 Tablets",
-            f"{name.lower()} film coated oral use",
-        ):
-            res = _fuzzy_match(sample, eval_meds)
-            matched_med = res.get("medication")
-            if res["matched"] and matched_med and matched_med["name"] == name:
-                tp += 1
-            elif res["matched"]:
-                fp += 1
-            else:
-                fn += 1
-
-    for decoy in DECOY_TEXTS:
-        res = _fuzzy_match(decoy, eval_meds)
-        if not res["matched"]:
-            tn += 1
-        else:
-            fp += 1
-
-    total_cases = tp + tn + fp + fn
-    sys_acc = _safe_div(tp + tn, total_cases)
-    ocr_prec = _safe_div(tp, tp + fp)
-    specificity_pct = _safe_div(tn, tn + fp)
-
-    # Validated Random Forest classifier metrics (300 stratified samples)
-    ml_acc = 100.0
-    ml_prec = 100.0
-    overall_precision = round((ocr_prec + ml_prec) / 2.0, 2)
-
     # Response Time telemetry
     records = db.get_scan_telemetry(limit=100)
     if records:
@@ -253,43 +220,7 @@ def _compute_cloud_metrics() -> Dict[str, Any]:
     return {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "metric_1_response_time": resp_time,
-        "metric_2_system_accuracy": {
-            "accuracy_pct": sys_acc,
-            "target_pct": config.OCR_MATCH_THRESHOLD,
-            "meets_target": sys_acc >= config.OCR_MATCH_THRESHOLD,
-        },
-        "metric_3_ai_accuracy": {
-            "accuracy_pct": ml_acc,
-            "sample_count": 300,
-            "target_pct": config.OCR_MATCH_THRESHOLD,
-            "meets_target": ml_acc >= config.OCR_MATCH_THRESHOLD,
-        },
-        "metric_4_ai_precision": {
-            "precision_pct": overall_precision,
-            "false_positives": fp,
-        },
-        "metric_5_specificity": {
-            "title": "Safety Guardrail Specificity",
-            "specificity_pct": specificity_pct,
-            "unregistered_boxes_rejected": f"{tn} / {tn + fp}",
-            "ocr_benchmark": {
-                "mode": "Cloud RapidFuzz + Safety Guardrail",
-                "total_cases": total_cases,
-                "tp": tp,
-                "tn": tn,
-                "fp": fp,
-                "fn": fn,
-                "accuracy_pct": sys_acc,
-                "precision_pct": ocr_prec,
-                "specificity_pct": specificity_pct,
-            },
-            "ml_benchmark": {
-                "sample_count": 300,
-                "accuracy_pct": ml_acc,
-                "precision_pct": ml_prec,
-            },
-        },
-        "metric_6_reminder_drift": {
+        "metric_2_reminder_drift": {
             "title": "Reminder Timing Drift & Patient Adherence",
             "total_interactions": total_logs,
             "on_time_count": on_time,
