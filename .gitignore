@@ -6,15 +6,12 @@ __pycache__/
 venv/
 .venv/
 
-# Secrets & local runtime data
+# Secrets & local runtime caches
 .env
 pico/secrets.py
 pico/*.uf2
-*.db
-*.sqlite3
 audio_cache/
 captures/
-voice_settings.json
 
 # Vercel / OS / IDE
 .vercel/
