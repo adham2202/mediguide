@@ -141,6 +141,7 @@ class OcrMatchTextRequest(BaseModel):
     start_time: Optional[str] = ""
     end_time: Optional[str] = ""
     client_medications: Optional[List[Dict[str, Any]]] = None
+    languages: Optional[List[str]] = None
 
 
 def _load_selected_languages() -> List[str]:
@@ -413,7 +414,7 @@ def api_pico_status():
 
 
 @app.post("/api/reminders/test/{medication_id}")
-def api_test_reminder(medication_id: int):
+def api_test_reminder(medication_id: int, langs: Optional[str] = None):
     global _reminder_seq, _last_reminder_event
     meds = db.get_medications(active_only=True)
     target = next((m for m in meds if m.get("id") == medication_id), None)
@@ -421,12 +422,17 @@ def api_test_reminder(medication_id: int):
         raise HTTPException(status_code=404, detail="Medication not found.")
 
     now = datetime.now()
-    langs = _load_selected_languages()
+    req_langs = [c.strip() for c in (langs or "").split(",") if c.strip() in lang_mod.LANGUAGES]
+    if req_langs:
+        _save_selected_languages(req_langs)
+        active_langs = req_langs
+    else:
+        active_langs = _load_selected_languages()
     announcements = []
-    for code in langs:
+    for code in active_langs:
         info = lang_mod.LANGUAGES.get(code, {})
         text = lang_mod.build_message(code, "reminder", target, now)
-        announcements.append({"code": code, "label": info.get("label", code), "text": text})
+        announcements.append({"code": code, "lang": code, "label": info.get("label", code), "text": text})
 
     _reminder_seq += 1
     _last_reminder_event = {
@@ -528,14 +534,22 @@ def api_ocr_match_text(payload: OcrMatchTextRequest):
                     pass
     res = _fuzzy_match(payload.extracted_text or "", meds)
     matched_med = res["medication"]
-    langs = _load_selected_languages()
+    if payload.languages:
+        valid_override = [c for c in payload.languages if c in lang_mod.LANGUAGES]
+        if valid_override:
+            _save_selected_languages(valid_override)
+            langs = valid_override
+        else:
+            langs = _load_selected_languages()
+    else:
+        langs = _load_selected_languages()
     announcements = []
 
     if res["matched"] and matched_med:
         for code in langs:
             info = lang_mod.LANGUAGES.get(code, {})
             txt = lang_mod.build_message(code, "recognized", matched_med, now)
-            announcements.append({"code": code, "label": info.get("label", code), "text": txt})
+            announcements.append({"code": code, "lang": code, "label": info.get("label", code), "text": txt})
 
         # Compute timing delay against scheduled_time
         hhmm = str(matched_med.get("scheduled_time", "09:00"))
@@ -561,7 +575,7 @@ def api_ocr_match_text(payload: OcrMatchTextRequest):
         for code in langs:
             info = lang_mod.LANGUAGES.get(code, {})
             txt = lang_mod.build_message(code, "retry")
-            announcements.append({"code": code, "label": info.get("label", code), "text": txt})
+            announcements.append({"code": code, "lang": code, "label": info.get("label", code), "text": txt})
 
     cap_s = round(float(payload.capture_seconds or 0.0), 3)
     ocr_s = round(float(payload.ocr_seconds or 0.0), 3)

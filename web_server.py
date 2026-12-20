@@ -423,13 +423,29 @@ def api_set_voice_languages(req: VoiceLanguagesRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Pre-generate retry/reminder audio in the new languages (background)
-    import threading
     threading.Thread(
         target=speech_engine.precache_medication_announcements,
         args=(db.get_medications(active_only=True),),
         daemon=True,
     ).start()
     return {"status": "ok", "selected": selected}
+
+
+@app.get("/api/tts")
+def api_tts_audio(text: str, lang: str = "ar"):
+    """Synthesizes and returns audio for the requested language (`ar`, `en`, `fr`, `es`, `de`, `tr`, `it`)."""
+    clean_text = (text or "").strip()[:350]
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Text is required.")
+    code = lang if lang in lang_mod.LANGUAGES else "ar"
+    spec = lang_mod.LANGUAGES[code]
+    audio_path = speech_engine.synthesize_to_file(
+        clean_text,
+        voice=spec["edge_voice"],
+        gtts_lang=spec["gtts"],
+    )
+    media = "audio/wav" if audio_path.suffix.lower() == ".wav" else "audio/mpeg"
+    return FileResponse(audio_path, media_type=media)
 
 
 @app.get("/api/medications")
@@ -736,8 +752,12 @@ def api_get_pico_status():
 
 
 @app.post("/api/reminders/test/{medication_id}")
-def api_test_medication_reminder(medication_id: int):
-    """Triggers an immediate live Web App + Laptop Speaker reminder for a registered medication."""
+def api_test_medication_reminder(medication_id: int, langs: Optional[str] = None):
+    """Triggers an immediate live Web App + Speaker reminder for a registered medication."""
+    if langs:
+        valid_codes = [c.strip() for c in langs.split(",") if c.strip() in lang_mod.LANGUAGES]
+        if valid_codes:
+            speech_engine.set_languages(valid_codes)
     meds = db.get_medications(active_only=True)
     target = next((m for m in meds if m.get("id") == medication_id), None)
     if target is None:
@@ -781,11 +801,15 @@ def api_clear_scan_telemetry():
 
 
 @app.post("/api/ocr-scan-camera")
-def api_ocr_scan_camera():
+def api_ocr_scan_camera(langs: Optional[str] = None):
     """
     Captures a real frame from the Laptop Webcam (cv2.VideoCapture) and runs
     the EasyOCR + RapidFuzz + Speech pipeline with exact Start->End wall-clock timing.
     """
+    if langs:
+        valid_codes = [c.strip() for c in langs.split(",") if c.strip() in lang_mod.LANGUAGES]
+        if valid_codes:
+            speech_engine.set_languages(valid_codes)
     wall_start_str = datetime.now().strftime("%H:%M:%S")
     t_press = time.perf_counter()
     img_path, frame = ocr_engine.capture_from_webcam("live_webcam_capture.png")
@@ -805,11 +829,15 @@ def api_ocr_scan_camera():
 
 
 @app.post("/api/ocr-scan-upload")
-async def api_ocr_scan_upload(file: UploadFile = File(...)):
+async def api_ocr_scan_upload(file: UploadFile = File(...), langs: Optional[str] = None):
     """
     Accepts an uploaded photo of a medication box, saves it to `captures/`,
     and runs the real EasyOCR + RapidFuzz + Speech pipeline with Start->End timing.
     """
+    if langs:
+        valid_codes = [c.strip() for c in langs.split(",") if c.strip() in lang_mod.LANGUAGES]
+        if valid_codes:
+            speech_engine.set_languages(valid_codes)
     wall_start_str = datetime.now().strftime("%H:%M:%S")
     t_press = time.perf_counter()
     suffix = Path(file.filename or "upload.png").suffix or ".png"

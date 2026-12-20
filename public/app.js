@@ -26,6 +26,20 @@ async function probeLocalHardwareEngine() {
         clearTimeout(timer);
         if (resp.ok) {
             API_BASE = LOCAL_ENGINE_API;
+            // Sync any user-chosen browser languages immediately to local Python engine!
+            const savedBrowserLangs = localStorage.getItem("mediguide_voice_langs");
+            if (savedBrowserLangs) {
+                try {
+                    const parsed = JSON.parse(savedBrowserLangs);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        await fetch(`${LOCAL_ENGINE_API}/voice-languages`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ languages: parsed }),
+                        });
+                    }
+                } catch (_) {}
+            }
             loadMedications();
             loadResponseLogs();
             loadProjectMetrics();
@@ -593,7 +607,8 @@ if (snapBrowserCamBtn) {
                 // First try local Python EasyOCR + Pico W Speaker (/api/ocr-scan-upload)
                 const fd = new FormData();
                 fd.append("file", blob, "camera_box.jpg");
-                const localResp = await fetch(`${API_BASE}/ocr-scan-upload`, {
+                const langQuery = selectedLangs.length ? `?langs=${encodeURIComponent(selectedLangs.join(","))}` : "";
+                const localResp = await fetch(`${API_BASE}/ocr-scan-upload${langQuery}`, {
                     method: "POST",
                     body: fd,
                 });
@@ -618,6 +633,7 @@ if (snapBrowserCamBtn) {
                         start_time: startWall,
                         end_time: nowWallClock(),
                         client_medications: loadedMedications,
+                        languages: selectedLangs,
                     }),
                 });
                 const data = await parseApiJson(resp);
@@ -645,7 +661,8 @@ async function triggerCameraCapture() {
     scanCameraBtn.textContent = "Scanning...";
     scanCameraBtn.blur();
     try {
-        const resp = await fetch(`${API_BASE}/ocr-scan-camera`, { method: "POST" });
+        const langQuery = selectedLangs.length ? `?langs=${encodeURIComponent(selectedLangs.join(","))}` : "";
+        const resp = await fetch(`${API_BASE}/ocr-scan-camera${langQuery}`, { method: "POST" });
         if (resp.status === 501 || resp.status === 500) {
             await openBrowserCameraModal("box");
             return;
@@ -874,57 +891,34 @@ refreshLogsBtn.addEventListener("click", loadResponseLogs);
  */
 const langCheckboxList = document.getElementById("langCheckboxList");
 const saveLangBtn = document.getElementById("saveLangBtn");
+const multiLangToggleBtn = document.getElementById("multiLangToggleBtn");
 const langFeedback = document.getElementById("langFeedback");
 let availableLangs = [];
 let selectedLangs = [];
+let multiLangMode = localStorage.getItem("mediguide_multi_lang") === "1";
 
-function renderLanguages() {
-    langCheckboxList.innerHTML = availableLangs
-        .map((l) => {
-            const idx = selectedLangs.indexOf(l.code);
-            const checked = idx !== -1;
-            return `
-                <label class="lang-option ${checked ? "checked" : ""}">
-                    <input type="checkbox" data-code="${l.code}" ${checked ? "checked" : ""} />
-                    <span>${escapeHtml(l.label)}</span>
-                    ${checked ? `<span class="order-num">${idx + 1}</span>` : ""}
-                </label>`;
-        })
-        .join("");
-
-    langCheckboxList.querySelectorAll("input[type=checkbox]").forEach((cb) => {
-        cb.addEventListener("change", () => {
-            const code = cb.dataset.code;
-            if (cb.checked) {
-                if (!selectedLangs.includes(code)) selectedLangs.push(code);
-            } else {
-                selectedLangs = selectedLangs.filter((c) => c !== code);
-            }
-            langFeedback.textContent = "Click Save Languages to apply.";
-            langFeedback.style.color = "#854d0e";
+if (multiLangToggleBtn) {
+    multiLangToggleBtn.textContent = multiLangMode ? "Multi-Select: On" : "Multi-Select: Off";
+    multiLangToggleBtn.addEventListener("click", () => {
+        multiLangMode = !multiLangMode;
+        localStorage.setItem("mediguide_multi_lang", multiLangMode ? "1" : "0");
+        multiLangToggleBtn.textContent = multiLangMode ? "Multi-Select: On" : "Multi-Select: Off";
+        if (!multiLangMode && selectedLangs.length > 1) {
+            selectedLangs = [selectedLangs[selectedLangs.length - 1]];
+            persistSelectedLanguages();
+        } else {
             renderLanguages();
-        });
+        }
     });
 }
 
-async function loadLanguages() {
-    try {
-        const resp = await fetch(`${API_BASE}/voice-languages`);
-        const data = await resp.json();
-        availableLangs = data.available || [];
-        selectedLangs = data.selected || [];
-        renderLanguages();
-    } catch (_) {
-        langCheckboxList.textContent = "Unavailable";
-    }
-}
-
-saveLangBtn.addEventListener("click", async () => {
+async function persistSelectedLanguages() {
     if (selectedLangs.length === 0) {
         langFeedback.textContent = "Select at least one language.";
         langFeedback.style.color = "#991b1b";
         return;
     }
+    localStorage.setItem("mediguide_voice_langs", JSON.stringify(selectedLangs));
     try {
         const resp = await fetch(`${API_BASE}/voice-languages`, {
             method: "POST",
@@ -934,14 +928,106 @@ saveLangBtn.addEventListener("click", async () => {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "Save failed");
         selectedLangs = data.selected;
+        localStorage.setItem("mediguide_voice_langs", JSON.stringify(selectedLangs));
+        // If running on Vercel URL while local server is also running, sync both!
+        if (API_BASE !== LOCAL_ENGINE_API) {
+            fetch(`${LOCAL_ENGINE_API}/voice-languages`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ languages: selectedLangs }),
+            }).catch(() => {});
+        }
         renderLanguages();
-        langFeedback.textContent = "Languages saved.";
+        const activeNames = selectedLangs
+            .map((c) => (availableLangs.find((l) => l.code === c) || {}).label || c)
+            .join(" → ");
+        langFeedback.textContent = `Active voice: ${activeNames}`;
         langFeedback.style.color = "#065f46";
     } catch (err) {
         langFeedback.textContent = err.message;
         langFeedback.style.color = "#991b1b";
     }
-});
+}
+
+function renderLanguages() {
+    langCheckboxList.innerHTML = availableLangs
+        .map((l) => {
+            const idx = selectedLangs.indexOf(l.code);
+            const checked = idx !== -1;
+            const inputType = multiLangMode ? "checkbox" : "radio";
+            const badgeHtml = checked && multiLangMode ? `<span class="order-num">${idx + 1}</span>` : "";
+            return `
+                <label class="lang-option ${checked ? "checked" : ""}">
+                    <input type="${inputType}" name="voice_lang_choice" data-code="${l.code}" ${checked ? "checked" : ""} />
+                    <span>${escapeHtml(l.label)}</span>
+                    ${badgeHtml}
+                </label>`;
+        })
+        .join("");
+
+    langCheckboxList.querySelectorAll("input").forEach((inp) => {
+        inp.addEventListener("change", () => {
+            const code = inp.dataset.code;
+            if (!multiLangMode) {
+                selectedLangs = [code];
+                persistSelectedLanguages();
+                return;
+            }
+            if (inp.checked) {
+                if (!selectedLangs.includes(code)) selectedLangs.push(code);
+            } else {
+                if (selectedLangs.length === 1 && selectedLangs[0] === code) {
+                    inp.checked = true;
+                    langFeedback.textContent = "At least one voice language must stay active.";
+                    langFeedback.style.color = "#854d0e";
+                    return;
+                }
+                selectedLangs = selectedLangs.filter((c) => c !== code);
+            }
+            persistSelectedLanguages();
+        });
+    });
+}
+
+async function loadLanguages() {
+    try {
+        const resp = await fetch(`${API_BASE}/voice-languages`);
+        const data = await resp.json();
+        availableLangs = data.available || [];
+        const localSaved = localStorage.getItem("mediguide_voice_langs");
+        let initial = data.selected || [];
+        if (localSaved) {
+            try {
+                const parsed = JSON.parse(localSaved);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    initial = parsed;
+                }
+            } catch (_) {}
+        }
+        if (!multiLangMode && initial.length > 1) {
+            initial = [initial[initial.length - 1]];
+        }
+        selectedLangs = initial;
+        localStorage.setItem("mediguide_voice_langs", JSON.stringify(selectedLangs));
+        renderLanguages();
+        const activeNames = selectedLangs
+            .map((c) => (availableLangs.find((l) => l.code === c) || {}).label || c)
+            .join(" → ");
+        if (activeNames && langFeedback) {
+            langFeedback.textContent = `Active voice: ${activeNames}`;
+            langFeedback.style.color = "#065f46";
+        }
+        fetch(`${API_BASE}/voice-languages`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ languages: selectedLangs }),
+        }).catch(() => {});
+    } catch (_) {
+        langCheckboxList.textContent = "Unavailable";
+    }
+}
+
+saveLangBtn.addEventListener("click", persistSelectedLanguages);
 
 loadLanguages();
 
@@ -1083,7 +1169,8 @@ function renderLiveReminder(rem) {
 
 async function testMedicationReminder(id) {
     try {
-        const resp = await fetch(`${API_BASE}/reminders/test/${id}`, { method: "POST" });
+        const langParam = selectedLangs.length ? `?langs=${encodeURIComponent(selectedLangs.join(","))}` : "";
+        const resp = await fetch(`${API_BASE}/reminders/test/${id}${langParam}`, { method: "POST" });
         const data = await resp.json();
         if (resp.ok && data.reminder) {
             lastReminderSeq = data.reminder.reminder_seq;
