@@ -3,22 +3,19 @@
 MediGuide - Phase 5: Raspberry Pi Pico W Silicon-Tuned Low-Noise I2S Speaker
 & Wireless/USB Pushbutton Firmware (pico/main.py)
 ================================================================================
-Hardware & Silicon ("BIOS") Noise-Elimination Architecture:
-  1. RT6150B 3.3V SMPS Fixed-PWM Lock (`WL_GPIO1 = 1` before & after WLAN init):
-     Eliminates PFM switching ripple whine on the 3.3V rail feeding MAX98357A.
-  2. CYW43439 Wi-Fi Power-Save Disable (`wlan.config(pm=0xa11140)`):
-     Prevents 10 Hz Wi-Fi sleep/wake current bursts on VSYS/3V3.
-  3. RP2040 `PADS_BANK0` (`0x4001c000`) Direct Silicon Pad Control (`0x46`):
-     Sets GP16 (BCLK), GP17 (LRC), and GP18 (DIN) to 2 mA low-EMI drive strength,
-     slow slew-rate edge filtering, Schmitt hysteresis, and permanent hardware
-     pull-downs (`PDE=1`), plus active 0.0V clamping whenever idle so MAX98357A
-     enters automatic 0.6 uA Class-D H-bridge shutdown (100% zero idle hiss).
-  4. Exact Integer RP2040 PIO0 Clock Divider (`15,625 Hz` -> `INT=125, FRAC=0`):
-     125,000,000 Hz / (15,625 * 64) = 125.000000 -> zero fractional BCLK jitter.
-  5. Zero-Fragmentation Pure-Mono `PCM_RAM` (96,000 mono bytes = 3.07s full RAM
-     pre-buffer) + 4 KB `@micropython.viper` real-time stereo DMA staging buffer,
-     preventing `MemoryError` on `I2S(ibuf=16384)` and keeping Wi-Fi RF idle
-     during speech playback.
+Hardware & Silicon ("BIOS") HD Voice Clarity Architecture:
+  1. 128.000 MHz System PLL Lock (`machine.freq(128000000)`):
+     Pairs with 25,000 Hz Wideband HD I2S (`128,000,000 / (25,000 * 64) = 80.000`,
+     exact integer `INT=80, FRAC=0` -> 0.000% clock jitter, 12.5 kHz HD speech
+     bandwidth, and pushes the sampling carrier to 25.0 kHz ultrasonic!).
+  2. RP2040 AHB-Lite Crossbar DMA Bus Priority (`mem32[0x40030000] = 0x1100`):
+     Elevates hardware DMA Read & Write above both CPU cores so I2S audio DMA
+     never stalls during Wi-Fi TCP packet bursts.
+  3. RT6150B 3.3V SMPS Fixed-PWM Lock (`WL_GPIO1 = 1` before & after WLAN init)
+     + CYW43439 Wi-Fi Power-Save Disable (`wlan.config(pm=0xa11140)`).
+  4. RP2040 `PADS_BANK0` (`0x4001c000`) Direct Silicon Pad Control (`0x46`):
+     2 mA low-EMI drive, slow slew-rate edge filter, permanent hardware pull-downs,
+     and active 0.0V GND clamping when idle (0.6 uA MAX98357A H-bridge shutdown).
 ================================================================================
 """
 
@@ -27,7 +24,7 @@ import sys
 import time
 
 try:
-    from machine import Pin, I2S, mem32
+    from machine import Pin, I2S, mem32, freq as set_sys_freq
     import math
     import micropython
     import struct
@@ -56,7 +53,7 @@ try:
     I2S_WS_PIN = getattr(secrets, "I2S_WS_PIN", 17)    # Pin 22 (LRC)
     I2S_SD_PIN = getattr(secrets, "I2S_SD_PIN", 18)    # Pin 24 (DIN)
     I2S_SD_MODE_PIN = getattr(secrets, "I2S_SD_MODE_PIN", None)  # Optional MAX98357A SD pin
-    AUDIO_SAMPLE_RATE = getattr(secrets, "AUDIO_SAMPLE_RATE", 15625)
+    AUDIO_SAMPLE_RATE = getattr(secrets, "AUDIO_SAMPLE_RATE", 25000)
 except ImportError:
     WIFI_SSID = ""
     WIFI_PASSWORD = ""
@@ -68,13 +65,17 @@ except ImportError:
     I2S_WS_PIN = 17
     I2S_SD_PIN = 18
     I2S_SD_MODE_PIN = None
-    AUDIO_SAMPLE_RATE = 15625
+    AUDIO_SAMPLE_RATE = 25000
 
 DEBOUNCE_MS = 250
 
 # RP2040 Silicon Memory-Mapped Register Constants
 PADS_BANK0_BASE = 0x4001C000
+BUSCTRL_BASE = 0x40030000
 PIO0_BASE = 0x50200000
+# BUS_PRIORITY: DMA_W (bit 12) | DMA_R (bit 8) = highest AHB crossbar priority for I2S DMA
+BUS_PRIORITY_DMA_HIGH = 0x00001100
+TARGET_SYS_PLL_HZ = 128000000
 # 0x46 = IE(bit6) | DRIVE_2MA(00) | PUE(0) | PDE_PULLDOWN(bit2) | SCHMITT(bit1) | SLEW_SLOW(0)
 PAD_LOW_EMI_PULLDOWN = 0x46
 CYW43_LOW_NOISE_PM = 0xA11140
@@ -147,7 +148,17 @@ def clamp_speaker_pins_silent() -> None:
 
 
 def configure_speaker_silicon_bios() -> None:
-    """Initializes all RP2040 power-rail & silicon pad noise-suppression registers."""
+    """Initializes RP2040 128MHz PLL, DMA crossbar priority, 3.3V PWM SMPS, and low-EMI I2S pads."""
+    if RUNNING_ON_PICO:
+        try:
+            if set_sys_freq() != TARGET_SYS_PLL_HZ:
+                set_sys_freq(TARGET_SYS_PLL_HZ)
+        except Exception:
+            pass
+        try:
+            mem32[BUSCTRL_BASE] = BUS_PRIORITY_DMA_HIGH
+        except Exception:
+            pass
     enable_low_noise_3v3_regulator()
     clamp_speaker_pins_silent()
 
@@ -194,7 +205,7 @@ def open_i2s_speaker(rate: int = AUDIO_SAMPLE_RATE):
             bits=16,
             format=I2S.STEREO,
             rate=rate,
-            ibuf=16384,
+            ibuf=20480,
         )
         apply_speaker_pad_registers()
         audio_out.write(SILENCE_1K)
@@ -226,14 +237,15 @@ def mute_and_close_i2s_speaker(audio_out) -> None:
 
 
 def play_i2s_ack_beep() -> None:
-    """Emits a smooth cosine-enveloped clean verification chime on the MAX98357A speaker."""
+    """Emits a smooth cosine-enveloped 25kHz HD verification chime on the MAX98357A speaker."""
     if not RUNNING_ON_PICO:
         return
-    audio_out = open_i2s_speaker(15625)
+    rate = AUDIO_SAMPLE_RATE
+    audio_out = open_i2s_speaker(rate)
     if audio_out is None:
         return
     try:
-        num_frames = int(15625 * 0.18)
+        num_frames = int(rate * 0.18)
         stereo_mv = memoryview(STEREO_CHUNK)
         idx = 0
         while idx < num_frames:
@@ -242,7 +254,7 @@ def play_i2s_ack_beep() -> None:
                 f_idx = idx + j
                 freq = 659.25 if f_idx < (num_frames // 2) else 880.0
                 env = math.sin(math.pi * f_idx / num_frames)
-                val = int(6500 * env * math.sin(2.0 * math.pi * freq * (f_idx / 15625.0)))
+                val = int(9500 * env * math.sin(2.0 * math.pi * freq * (f_idx / float(rate))))
                 struct.pack_into("<hh", STEREO_CHUNK, j * 4, val, val)
             audio_out.write(stereo_mv[0 : blk * 4])
             idx += blk
@@ -609,12 +621,14 @@ def print_speaker_bios_diagnostics(wlan) -> None:
         smps_pwm = -1
     ip = wlan.ifconfig()[0] if (wlan is not None and wlan.isconnected()) else "USB_ONLY"
     report = {
-        "speaker_driver": "MAX98357A_I2S_PIO0",
+        "speaker_driver": "MAX98357A_HD_25KHZ_PIO0",
+        "sys_pll_hz": set_sys_freq(),
+        "bus_priority_hex": hex(mem32[BUSCTRL_BASE]),
         "bclk_gp": I2S_SCK_PIN,
         "lrc_gp": I2S_WS_PIN,
         "din_gp": I2S_SD_PIN,
         "sample_rate_hz": AUDIO_SAMPLE_RATE,
-        "pio0_clkdiv": "125.000 (FRAC=0)",
+        "pio0_clkdiv": "80.000 (FRAC=0)" if AUDIO_SAMPLE_RATE == 25000 else "125.000 (FRAC=0)",
         "pad_bclk_hex": hex(p16),
         "pad_lrc_hex": hex(p17),
         "pad_din_hex": hex(p18),

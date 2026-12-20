@@ -317,7 +317,7 @@ class PicoSerialHandler:
     def stream_pcm_to_pico_wifi(
         self,
         pcm_bytes: bytes,
-        sample_rate: int = 15625,
+        sample_rate: int = 25000,
         repeats: int = 1,
     ) -> bool:
         """
@@ -386,7 +386,7 @@ class PicoSerialHandler:
     def stream_pcm_to_pico_speaker(
         self,
         pcm_bytes: bytes,
-        sample_rate: int = 15625,
+        sample_rate: int = 25000,
         cancel_check: Optional[Callable[[], bool]] = None,
         repeats: int = 1,
     ) -> bool:
