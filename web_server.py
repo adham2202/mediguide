@@ -422,7 +422,24 @@ def api_set_voice_languages(req: VoiceLanguagesRequest):
         selected = speech_engine.set_languages(req.languages)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    print(f"[Voice Languages] Active Pico W / Speaker voice set to: {selected}")
     # Pre-generate retry/reminder audio in the new languages (background)
+    threading.Thread(
+        target=speech_engine.precache_medication_announcements,
+        args=(db.get_medications(active_only=True),),
+        daemon=True,
+    ).start()
+    return {"status": "ok", "selected": selected}
+
+
+@app.get("/api/voice-languages/set")
+def api_set_voice_languages_get(langs: str):
+    """Zero-preflight GET sync so https:// Vercel portal can update local Pico W voice_settings.json."""
+    codes = [c.strip() for c in (langs or "").split(",") if c.strip() in lang_mod.LANGUAGES]
+    if not codes:
+        raise HTTPException(status_code=400, detail="Select at least one valid language.")
+    selected = speech_engine.set_languages(codes)
+    print(f"[Voice Languages] Synced Pico W / Speaker voice to: {selected}")
     threading.Thread(
         target=speech_engine.precache_medication_announcements,
         args=(db.get_medications(active_only=True),),

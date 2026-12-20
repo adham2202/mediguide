@@ -929,13 +929,11 @@ async function persistSelectedLanguages() {
         if (!resp.ok) throw new Error(data.detail || "Save failed");
         selectedLangs = data.selected;
         localStorage.setItem("mediguide_voice_langs", JSON.stringify(selectedLangs));
-        // If running on Vercel URL while local server is also running, sync both!
+        // Always sync local Pico W server (zero-preflight GET works even from https:// Vercel)
         if (API_BASE !== LOCAL_ENGINE_API) {
-            fetch(`${LOCAL_ENGINE_API}/voice-languages`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ languages: selectedLangs }),
-            }).catch(() => {});
+            const q = encodeURIComponent(selectedLangs.join(","));
+            fetch(`${LOCAL_ENGINE_API}/voice-languages/set?langs=${q}`, { mode: "no-cors" }).catch(() => {});
+            fetch(`http://localhost:8000/api/voice-languages/set?langs=${q}`, { mode: "no-cors" }).catch(() => {});
         }
         renderLanguages();
         const activeNames = selectedLangs
