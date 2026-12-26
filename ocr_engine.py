@@ -85,63 +85,82 @@ class MedicationOCREngine:
         return self._bilingual_reader
 
     def warmup(self) -> None:
-        """Pre-loads English EasyOCR weights and pre-opens the webcam for <1s response."""
+        """Pre-loads English EasyOCR weights and starts the dedicated webcam grabber thread."""
+        self._start_camera_thread()
         with self._ocr_lock:
             dummy = np.full((64, 180), 255, dtype=np.uint8)
             cv2.putText(dummy, "PANADOL", (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 10, 2)
             reader = self._get_ocr_reader()
             if reader is not None:
                 reader.readtext(dummy, detail=0)
-        # Pre-open webcam (DirectShow on Windows) so first button press has ~0.05s capture
-        with self._cam_lock:
-            self._ensure_camera_open()
+
+    def _open_camera_on_current_thread(self) -> Optional[Any]:
+        """
+        Opens the webcam on the SAME thread that will call `cap.read()`.
+        (Required on Windows: DirectShow/MSMF COM objects fail if opened on a
+        short-lived thread and read from another thread.)
+        """
+        backends = [cv2.CAP_DSHOW, cv2.CAP_ANY] if os.name == "nt" else [cv2.CAP_ANY]
+        for backend in backends:
+            cap = cv2.VideoCapture(self.camera_index, backend)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            # Verify this backend actually delivers a non-empty frame
+            got_frame = False
+            for _ in range(5):
+                ret, f = cap.read()
+                if ret and f is not None and f.size > 0:
+                    with self._cam_lock:
+                        self._latest_frame = f
+                        self._latest_frame_ts = time.perf_counter()
+                    got_frame = True
+                    break
+                time.sleep(0.03)
+            if got_frame:
+                return cap
+            cap.release()
+        return None
 
     def _camera_grab_loop(self) -> None:
-        """Continuously drains the webcam buffer so the latest frame is ALWAYS live (never stale)."""
+        """Owns the webcam handle on one thread and continuously drains frames so they are always live."""
+        cap = None
+        fail_count = 0
         while self._cam_running:
-            cap = self._cam
             if cap is None or not cap.isOpened():
-                time.sleep(0.1)
-                continue
+                cap = self._open_camera_on_current_thread()
+                fail_count = 0
+                if cap is None:
+                    time.sleep(0.5)
+                    continue
             ret, frame = cap.read()
-            if ret and frame is not None:
+            if ret and frame is not None and frame.size > 0:
+                fail_count = 0
                 with self._cam_lock:
                     self._latest_frame = frame
                     self._latest_frame_ts = time.perf_counter()
             else:
+                fail_count += 1
+                if fail_count >= 10:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    cap = None
+                    fail_count = 0
                 time.sleep(0.03)
 
-    def _ensure_camera_open(self) -> Optional[Any]:
-        """Opens the webcam (fast DirectShow on Windows) and starts the live buffer-draining thread."""
-        if self._cam is not None and self._cam.isOpened():
-            return self._cam
-        cap = None
-        if os.name == "nt":
-            cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
-            if not cap.isOpened():
-                cap.release()
-                cap = cv2.VideoCapture(self.camera_index)
-        else:
-            cap = cv2.VideoCapture(self.camera_index)
-        if cap is not None and cap.isOpened():
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            for _ in range(3):
-                ret, f = cap.read()
-                if ret and f is not None:
-                    self._latest_frame = f
-                    self._latest_frame_ts = time.perf_counter()
-            self._cam = cap
-            if not self._cam_running:
-                self._cam_running = True
-                self._cam_thread = threading.Thread(target=self._camera_grab_loop, daemon=True)
-                self._cam_thread.start()
-            return self._cam
-        if cap is not None:
-            cap.release()
-        self._cam = None
-        return None
+    def _start_camera_thread(self) -> None:
+        """Starts the persistent single-thread webcam owner if not already running."""
+        with self._cam_lock:
+            if self._cam_running and self._cam_thread is not None and self._cam_thread.is_alive():
+                return
+            self._cam_running = True
+            self._cam_thread = threading.Thread(target=self._camera_grab_loop, daemon=True)
+            self._cam_thread.start()
 
     # --------------------------------------------------------------------------
     # 1. Camera Capture & OpenCV Preprocessing
@@ -151,21 +170,19 @@ class MedicationOCREngine:
     ) -> Tuple[Optional[Path], Optional[np.ndarray]]:
         """
         Captures a guaranteed-FRESH frame captured AFTER this call starts (~0.04-0.15s).
-        Because `_camera_grab_loop` continuously drains DirectShow's ring buffer,
-        it never returns a stale frame from the previous capture.
+        Because `_camera_grab_loop` owns the webcam on one thread and continuously
+        drains its buffer, it works reliably on Windows and never returns stale frames.
         """
         save_path = config.CAPTURES_DIR / save_filename
+        self._start_camera_thread()
         t_req = time.perf_counter()
 
-        with self._cam_lock:
-            cap = self._ensure_camera_open()
-
-        if cap is None:
-            return None, None
-
-        # Wait up to 0.5s for a brand-new frame captured strictly AFTER t_req
+        # Wait up to 2.5s on first cold boot (or ~0.05s once camera thread is already running)
+        has_warm_frame = self._latest_frame is not None
+        wait_sec = 0.8 if has_warm_frame else 3.0
+        deadline = t_req + wait_sec
         frame: Optional[np.ndarray] = None
-        deadline = t_req + 0.5
+
         while time.perf_counter() < deadline:
             with self._cam_lock:
                 if self._latest_frame is not None and self._latest_frame_ts > t_req:
