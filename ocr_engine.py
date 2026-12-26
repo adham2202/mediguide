@@ -264,18 +264,20 @@ class MedicationOCREngine:
             scale = 900.0 / float(max(1, w))
             gray = cv2.resize(gray, (900, max(1, int(h * scale))), interpolation=cv2.INTER_CUBIC)
 
-        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
         paper_img = clahe.apply(gray)
 
-        kept_items: List[Tuple[float, float, float, str, bool]] = []
-        ar_boxes: List[Tuple[float, float, float, float]] = []
+        def _read_pass(src_img: np.ndarray) -> List[Tuple[float, float, float, str, bool]]:
+            items: List[Tuple[float, float, float, str, bool]] = []
+            ar_boxes: List[Tuple[float, float, float, float]] = []
+            en_boxes: List[Tuple[float, float, float, float]] = []
+            bi_non_ar: List[Tuple[Tuple[float, float, float, float], float, float, float, str]] = []
 
-        with self._ocr_lock:
             bi_reader = self._get_bilingual_reader()
             if bi_reader is not None:
-                for bbox, text, conf in bi_reader.readtext(paper_img, detail=1):
+                for bbox, text, conf in bi_reader.readtext(src_img, detail=1):
                     txt = (text or "").strip()
-                    if conf < 0.16 or not txt:
+                    if conf < 0.14 or not txt:
                         continue
                     b = self._box_bounds(bbox)
                     xc = 0.5 * (b[0] + b[2])
@@ -284,17 +286,18 @@ class MedicationOCREngine:
                     is_ar = bool(re.search(r"[\u0600-\u06FF]", txt))
                     if is_ar:
                         ar_boxes.append(b)
-                        kept_items.append((xc, yc, bh, txt, True))
+                        items.append((xc, yc, bh, txt, True))
+                    else:
+                        bi_non_ar.append((b, xc, yc, bh, txt))
 
             # Run dedicated English reader for sharp Latin names, dosages, and HH:MM colons
             en_reader = self._get_ocr_reader()
             if en_reader is not None:
-                for bbox, text, conf in en_reader.readtext(paper_img, detail=1):
+                for bbox, text, conf in en_reader.readtext(src_img, detail=1):
                     txt = (text or "").strip()
-                    if conf < 0.20 or not txt:
+                    if conf < 0.15 or not txt:
                         continue
                     b = self._box_bounds(bbox)
-                    # Skip false Latin detections overlapping an Arabic word bounding box
                     overlaps_ar = False
                     b_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
                     for ab in ar_boxes:
@@ -303,23 +306,42 @@ class MedicationOCREngine:
                         ix2 = min(b[2], ab[2])
                         iy2 = min(b[3], ab[3])
                         if ix2 > ix1 and iy2 > iy1:
-                            inter = (ix2 - ix1) * (iy2 - iy1)
-                            if (inter / b_area) > 0.35:
+                            if ((ix2 - ix1) * (iy2 - iy1) / b_area) > 0.35:
                                 overlaps_ar = True
                                 break
                     if overlaps_ar:
                         continue
+                    en_boxes.append(b)
                     xc = 0.5 * (b[0] + b[2])
                     yc = 0.5 * (b[1] + b[3])
                     bh = max(8.0, b[3] - b[1])
-                    kept_items.append((xc, yc, bh, txt, False))
-            elif not kept_items and bi_reader is not None:
-                # Fallback if only bilingual reader is initialized
-                for bbox, text, conf in bi_reader.readtext(paper_img, detail=1):
-                    txt = (text or "").strip()
-                    if conf >= 0.16 and txt:
-                        b = self._box_bounds(bbox)
-                        kept_items.append((0.5 * (b[0] + b[2]), 0.5 * (b[1] + b[3]), max(8.0, b[3] - b[1]), txt, False))
+                    items.append((xc, yc, bh, txt, False))
+
+            # Keep non-Arabic tokens from bi_reader that en_reader missed
+            for b, xc, yc, bh, txt in bi_non_ar:
+                b_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+                overlaps_en = False
+                for eb in en_boxes:
+                    ix1 = max(b[0], eb[0])
+                    iy1 = max(b[1], eb[1])
+                    ix2 = min(b[2], eb[2])
+                    iy2 = min(b[3], eb[3])
+                    if ix2 > ix1 and iy2 > iy1:
+                        if ((ix2 - ix1) * (iy2 - iy1) / b_area) > 0.30:
+                            overlaps_en = True
+                            break
+                if not overlaps_en:
+                    items.append((xc, yc, bh, txt, False))
+            return items
+
+        with self._ocr_lock:
+            kept_items = _read_pass(paper_img)
+            if not kept_items:
+                # Fallback high-contrast adaptive threshold pass for faint handwriting / webcam glare
+                adapt = cv2.adaptiveThreshold(
+                    paper_img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 11
+                )
+                kept_items = _read_pass(adapt)
 
         # Group tokens into top-to-bottom horizontal lines by vertical proximity
         kept_items.sort(key=lambda item: item[1])

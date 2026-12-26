@@ -46,10 +46,6 @@
                     <span id="reminderTimeBadge" class="badge badge-ontime"></span>
                 </div>
                 <div class="reminder-actions">
-                    <button type="button" class="btn-primary btn-inline" id="reminderScanNowBtn">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-                        <span>Scan Box</span>
-                    </button>
                     <button type="button" class="btn-secondary" id="dismissReminderBtn">Dismiss</button>
                 </div>
             </div>
@@ -166,32 +162,19 @@
                 <div id="langFeedback" class="feedback-msg"></div>
             </section>
 
-            <!-- Section 3: Live Camera Scanner -->
+            <!-- Section 3: Pico W Hardware Scanner Output (Pico Button Trigger Only) -->
             <section class="panel full-width" id="live-scan">
                 <div class="panel-title-bar">
                     <div class="title-with-icon">
                         <span class="panel-icon" aria-hidden="true">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
                         </span>
-                        <h2>Live Camera Scanner</h2>
+                        <h2>Pico W Live Scanner</h2>
                     </div>
                 </div>
 
-                <div class="scanner-toolbar">
-                    <div class="keybind-bar">
-                        <div class="keybind-info">
-                            <span class="keybind-label">Trigger Key</span>
-                            <span id="currentKeyBadge" class="key-badge">Space</span>
-                        </div>
-                        <div class="keybind-actions">
-                            <button type="button" class="btn-secondary" id="changeKeyBtn">Bind Key</button>
-                            <button type="button" class="btn-secondary" id="anyKeyModeBtn">Any Key</button>
-                        </div>
-                    </div>
-
-                    <button type="button" class="btn-primary" id="scanCameraBtn">
-                        Capture Camera &amp; Scan Medication
-                    </button>
+                <div id="picoScannerStatus" class="feedback-msg" style="margin-bottom: 0.75rem; color: #0b6b6e;">
+                    Hardware Trigger Only — Press the Raspberry Pi Pico W button to scan a medication box.
                 </div>
 
                 <!-- Live Scan Output (Zero OCR Scores) -->
@@ -356,6 +339,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=24"></script>
+    <script src="app.js?v=25"></script>
 </body>
 </html>

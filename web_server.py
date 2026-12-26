@@ -276,6 +276,71 @@ def _run_ocr_and_feedback_pipeline(
 
     if recognition["matched"] and recognition["medication"] is not None:
         matched_med = recognition["medication"]
+
+        # Check if ANOTHER registered medication is currently due while this one is NOT due
+        conflict_med = lang_mod.find_due_medication_conflict(matched_med, meds)
+        if conflict_med is not None:
+            announcements = speech_engine.build_announcements(
+                "wrong_medication",
+                matched_med,
+                expected_medication=conflict_med,
+            )
+            speech_res = speech_engine.speak_announcements(announcements, background=True)
+            end_clock = datetime.now().strftime("%H:%M:%S")
+            button_to_voice_sec = round(time.perf_counter() - t_start, 3)
+            time_window_str = f"Start: {start_clock} to {end_clock}"
+            wrong_msg = "\n".join(a["text"] for a in announcements)
+
+            db.log_scan_telemetry(
+                trigger_source=trigger_source,
+                capture_seconds=capture_seconds,
+                ocr_seconds=recognition["ocr_seconds"],
+                speech_seconds=speech_res["generation_seconds"],
+                button_to_voice_seconds=button_to_voice_sec,
+                ocr_confidence=recognition["confidence"],
+                matched=False,
+                matched_medication=f"Wrong: {matched_med['name']} (Due: {conflict_med['name']})",
+                start_time=start_clock,
+                end_time=end_clock,
+            )
+
+            log_rec = db.log_response(
+                medication_id=conflict_med.get("id"),
+                medication_name=f"Wrong Box: {matched_med['name']} (Due: {conflict_med['name']})",
+                scheduled_time=conflict_med["scheduled_time"],
+                classification=config.CLASS_NO_RESPONSE,
+                delay_minutes=None,
+                ocr_confidence=recognition["confidence"],
+            )
+
+            total_sec = round(time.perf_counter() - t_start, 3)
+            return {
+                "status": "WRONG_MEDICATION_TIME",
+                "matched": False,
+                "wrong_medication": True,
+                "expected_medication": conflict_med,
+                "extracted_text": recognition["extracted_text"],
+                "confidence": recognition["confidence"],
+                "threshold": recognition["threshold"],
+                "matched_medication": matched_med,
+                "all_scores": recognition["all_scores"],
+                "arabic_announcement": wrong_msg,
+                "announcements": [{"lang": a["lang"], "label": a["label"], "text": a["text"]} for a in announcements],
+                "classification": f"Wrong medication scanned (due: {conflict_med['name']})",
+                "trigger_source": trigger_source,
+                "start_time": start_clock,
+                "end_time": end_clock,
+                "time_window": time_window_str,
+                "capture_seconds": round(float(capture_seconds), 3),
+                "ocr_seconds": recognition["ocr_seconds"],
+                "speech_seconds": speech_res["generation_seconds"],
+                "button_to_voice_seconds": button_to_voice_sec,
+                "meets_5s_target": button_to_voice_sec <= config.MAX_AUDIO_RESPONSE_SECONDS,
+                "total_seconds": total_sec,
+                "image_data_url": _encode_image_base64(image_path),
+                "log_record": log_rec,
+            }
+
         sched_time = matched_med["scheduled_time"]
 
         # One announcement per selected language (spoken in the chosen order)
@@ -558,8 +623,13 @@ def _process_scanned_schedule_paper(
         item["id"] = None
         if not item.get("name"):
             continue
-        # Ensure automatic database save even if time was missing/unclear on the paper
-        if not item.get("scheduled_time"):
+        # Strictly normalize scheduled_time to 24h HH:MM so database save never fails
+        hm_parsed = lang_mod.parse_hhmm(str(item.get("scheduled_time") or ""))
+        if hm_parsed and 0 <= hm_parsed[0] <= 23 and 0 <= hm_parsed[1] <= 59:
+            item["scheduled_time"] = f"{hm_parsed[0]:02d}:{hm_parsed[1]:02d}"
+            item["time_en"] = lang_mod.en_fmt_time(*hm_parsed)
+            item["time_ar"] = lang_mod.ar_fmt_time(*hm_parsed)
+        else:
             item["scheduled_time"] = "09:00"
             item["time_en"] = "9:00 AM"
             item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
@@ -590,8 +660,12 @@ def _process_scanned_schedule_paper(
                 item["id"] = created.get("id")
                 saved_meds.append(created)
                 existing_meds.append(created)
-            except ValueError:
+                print(
+                    f"[Paper Scan] Saved to DB: {created['name']} @ {created['scheduled_time']} (ID={created.get('id')})"
+                )
+            except Exception as exc:
                 item["saved"] = False
+                print(f"[Paper Scan] Failed to save '{item.get('name')}': {exc}")
 
     if saved_meds:
         _cached_live_ocr_bench = None
@@ -608,6 +682,7 @@ def _process_scanned_schedule_paper(
         "entries": entries,
         "saved_count": len(saved_meds),
         "saved_medications": saved_meds,
+        "medications": db.get_medications(active_only=True),
         "raw_lines": parsed["raw_lines"],
         "extracted_text": parsed["extracted_text"],
         "capture_seconds": round(float(capture_seconds), 3),
@@ -642,7 +717,12 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
         item["id"] = None
         if not item.get("name"):
             continue
-        if not item.get("scheduled_time"):
+        hm_parsed = lang_mod.parse_hhmm(str(item.get("scheduled_time") or ""))
+        if hm_parsed and 0 <= hm_parsed[0] <= 23 and 0 <= hm_parsed[1] <= 59:
+            item["scheduled_time"] = f"{hm_parsed[0]:02d}:{hm_parsed[1]:02d}"
+            item["time_en"] = lang_mod.en_fmt_time(*hm_parsed)
+            item["time_ar"] = lang_mod.ar_fmt_time(*hm_parsed)
+        else:
             item["scheduled_time"] = "09:00"
             item["time_en"] = "9:00 AM"
             item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
@@ -673,8 +753,9 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
             item["id"] = created.get("id")
             saved_meds.append(created)
             existing_meds.append(created)
-        except ValueError:
+        except Exception as exc:
             item["saved"] = False
+            print(f"[Paper Parse Text] Failed to save '{item.get('name')}': {exc}")
 
     if saved_meds:
         threading.Thread(
@@ -689,6 +770,7 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
         "entries": entries,
         "saved_count": len(saved_meds),
         "saved_medications": saved_meds,
+        "medications": db.get_medications(active_only=True),
         "extracted_text": "\n".join(payload.lines or []),
         "time_window": f"Start: {wall_start} to {wall_end}",
         "image_data_url": payload.image_data_url or "",

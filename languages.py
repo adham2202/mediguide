@@ -185,6 +185,11 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"تنبيه من نظام ميدي جايد. حان الآن الموعد المسجل لدواء {n}، "
             f"والمحدد في {t}. يرجى الضغط على الزر وتوجيه علبة الدواء نحو الكاميرا للتحقق."
         ),
+        "wrong_medication": lambda scanned, expected: (
+            f"تنبيه، هذا دواء خاطئ وليس الدواء المطلوب الآن. "
+            f"هذا دواء {scanned}، وحان الآن موعد دواء {expected}. "
+            f"يرجى مسح علبة الدواء الصحيح مرة أخرى."
+        ),
     },
     "en": {
         "label": "English",
@@ -210,6 +215,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "reminder": lambda n, t: (
             f"MediGuide reminder. It is now the registered time for {n}, scheduled at {t}. "
             "Please press the button and show the box to the camera to verify."
+        ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Warning, wrong medication. This is {scanned}, but it is now time for {expected}. "
+            "Please scan the correct medication box again."
         ),
     },
     "fr": {
@@ -237,6 +246,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"Rappel MediGuide. C'est maintenant l'heure enregistrée pour {n}, prévue à {t}. "
             "Veuillez appuyer sur le bouton et présenter la boîte à la caméra pour vérification."
         ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Attention, mauvais médicament. Ceci est {scanned}, mais c'est l'heure de {expected}. "
+            "Veuillez scanner le bon médicament à nouveau."
+        ),
     },
     "es": {
         "label": "Spanish",
@@ -262,6 +275,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "reminder": lambda n, t: (
             f"Recordatorio de MediGuide. Ahora es la hora registrada de {n}, programada a las {t}. "
             "Por favor, pulse el botón y muestre la caja a la cámara para verificar."
+        ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Atención, medicamento incorrecto. Este es {scanned}, pero ahora es la hora de {expected}. "
+            "Por favor, escanee el medicamento correcto de nuevo."
         ),
     },
     "de": {
@@ -289,6 +306,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"MediGuide Erinnerung. Jetzt ist die registrierte Zeit für {n}, geplant um {t}. "
             "Bitte drücken Sie die Taste und halten Sie die Packung zur Überprüfung vor die Kamera."
         ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Achtung, falsches Medikament. Dies ist {scanned}, aber jetzt ist die Zeit für {expected}. "
+            "Bitte scannen Sie das richtige Medikament erneut."
+        ),
     },
     "tr": {
         "label": "Turkish",
@@ -313,6 +334,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "reminder": lambda n, t: (
             f"MediGuide hatırlatması. {n} için kayıtlı saat geldi, planlanan saat {t}. "
             "Doğrulamak için lütfen düğmeye basın ve kutuyu kameraya gösterin."
+        ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Uyarı, yanlış ilaç. Bu {scanned}, ancak şu an {expected} zamanı. "
+            "Lütfen doğru ilacı tekrar tarayın."
         ),
     },
     "it": {
@@ -339,6 +364,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "reminder": lambda n, t: (
             f"Promemoria MediGuide. È l'orario registrato per {n}, previsto alle {t}. "
             "Per favore, premi il pulsante e mostra la scatola alla fotocamera per la verifica."
+        ),
+        "wrong_medication": lambda scanned, expected: (
+            f"Attenzione, farmaco sbagliato. Questo è {scanned}, ma ora è l'orario di {expected}. "
+            "Per favore, scansiona di nuovo il farmaco corretto."
         ),
     },
 }
@@ -367,26 +396,86 @@ def remaining_phrase(
     return spec["remaining"](spec["duration"](hours, minutes))
 
 
+def find_due_medication_conflict(
+    scanned_med: Dict[str, Any],
+    all_medications: list,
+    reference_dt: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Checks whether ANOTHER registered medication is currently due ('due_now' or
+    'passed_recent' within RECENT_PASSED_WINDOW_MINUTES) while the scanned
+    medication itself is NOT due right now.
+
+    Returns the due medication dict if there is a wrong-medication conflict,
+    or None if the scanned medication is valid for the current time.
+    """
+    if not scanned_med or not all_medications:
+        return None
+
+    scanned_name_norm = str(scanned_med.get("name", "")).strip().lower()
+    scanned_id = scanned_med.get("id")
+
+    # If the scanned medication (or any dose entry with the same name) IS due now, no conflict!
+    for m in all_medications:
+        if not m.get("active", True):
+            continue
+        same_med = (
+            (scanned_id is not None and m.get("id") == scanned_id)
+            or (scanned_name_norm and str(m.get("name", "")).strip().lower() == scanned_name_norm)
+        )
+        if same_med:
+            st = compute_time_status(str(m.get("scheduled_time", "")), reference_dt)
+            if st is not None and st[2] in ("due_now", "passed_recent"):
+                return None
+
+    # Otherwise, check if any OTHER registered medication is currently due
+    best_due: Optional[Dict[str, Any]] = None
+    best_rank: Tuple[int, int] = (99, 999999)
+    for m in all_medications:
+        if not m.get("active", True):
+            continue
+        if scanned_id is not None and m.get("id") == scanned_id:
+            continue
+        if scanned_name_norm and str(m.get("name", "")).strip().lower() == scanned_name_norm:
+            continue
+        st = compute_time_status(str(m.get("scheduled_time", "")), reference_dt)
+        if st is not None and st[2] in ("due_now", "passed_recent"):
+            rank = (0 if st[2] == "due_now" else 1, st[0] * 60 + st[1])
+            if rank < best_rank:
+                best_rank = rank
+                best_due = m
+
+    return best_due
+
+
 def build_message(
     code: str,
     kind: str,
     medication: Optional[Dict[str, Any]] = None,
     reference_dt: Optional[datetime] = None,
+    expected_medication: Optional[Dict[str, Any]] = None,
 ) -> str:
     """
     Builds one announcement in language `code`.
-    kind: "recognized" | "reminder" | "retry"
+    kind: "recognized" | "reminder" | "retry" | "wrong_medication"
     """
     spec = LANGUAGES[code]
     if kind == "retry":
         return spec["retry"]()
 
     if medication is None:
-        raise ValueError("medication is required for recognized/reminder messages")
+        raise ValueError("medication is required for recognized/reminder/wrong_medication messages")
 
     name = medication.get("name", "")
     if spec["use_arabic_name"] and medication.get("arabic_name"):
         name = medication["arabic_name"]
+
+    if kind == "wrong_medication":
+        exp_med = expected_medication or {}
+        exp_name = exp_med.get("name", "")
+        if spec["use_arabic_name"] and exp_med.get("arabic_name"):
+            exp_name = exp_med["arabic_name"]
+        return spec["wrong_medication"](name, exp_name)
 
     sched = str(medication.get("scheduled_time", ""))
     hm = parse_hhmm(sched)

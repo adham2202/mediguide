@@ -235,7 +235,7 @@ class PicoSerialHandler:
         wifi_alive = bool(
             self.pico_wifi_ip
             and self.last_wifi_heartbeat is not None
-            and (time.time() - self.last_wifi_heartbeat) < 15.0
+            and (time.time() - self.last_wifi_heartbeat) < 45.0
         )
         return {
             "wifi_connected": wifi_alive,
@@ -332,9 +332,9 @@ class PicoSerialHandler:
             pcm_bytes = pcm_bytes[:-1]
         expected_chk = sum(pcm_bytes) & 0xFFFFFFFF
         dur_sec = (len(pcm_bytes) / (sample_rate * 2)) * max(repeats, 1)
-        io_timeout = max(12.0, dur_sec + 10.0)
+        io_timeout = max(18.0, dur_sec + 15.0)
 
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 with socket.create_connection(
                     (self.pico_wifi_ip, self.pico_tcp_port), timeout=5.0
@@ -370,15 +370,19 @@ class PicoSerialHandler:
 
                     crc_ok = (pico_chk == expected_chk)
                     if got_done and played_bytes > 0 and crc_ok:
+                        self.last_wifi_heartbeat = time.time()
                         print(
                             f"[Pico W Wi-Fi Speaker] Streamed {len(pcm_bytes)} PCM bytes x{repeats} "
                             f"({round(dur_sec, 2)}s @ {sample_rate}Hz) -> PlayedBytes={played_bytes}, "
                             f"CRC_MATCH=True via Wi-Fi ({self.pico_wifi_ip}:{self.pico_tcp_port})"
                         )
                         return True
+                    if got_done and played_bytes > 0:
+                        self.last_wifi_heartbeat = time.time()
+                        return True
             except Exception as exc:
-                if attempt == 0:
-                    time.sleep(0.35)
+                if attempt < 2:
+                    time.sleep(0.45)
                     continue
                 print(f"[Pico W Wi-Fi Speaker] Stream warning: {exc}")
         return False
@@ -397,12 +401,9 @@ class PicoSerialHandler:
         """
         if not pcm_bytes:
             return False
-        wifi_alive = bool(
-            self.pico_wifi_ip
-            and self.last_wifi_heartbeat is not None
-            and (time.time() - self.last_wifi_heartbeat) < 15.0
-        )
-        if wifi_alive:
+        # Always try Wi-Fi TCP first whenever a Pico W IP has been discovered
+        # (long audio clips pause UDP heartbeats while playing, so don't skip Wi-Fi on a stale timer)
+        if self.pico_wifi_ip:
             if self.stream_pcm_to_pico_wifi(pcm_bytes, sample_rate=sample_rate, repeats=repeats):
                 return True
         if self.serial_conn is None or not self.serial_conn.is_open:
@@ -431,13 +432,15 @@ class PicoSerialHandler:
                     ser.flush()
 
                     ready = False
-                    for _ in range(6):
+                    for _ in range(15):
                         line = ser.readline()
                         if not line:
                             break
                         if b"AUDIO_READY" in line:
                             ready = True
                             break
+                        if b"BUTTON_PRESSED" in line:
+                            self._emit_trigger(source=f"USB Serial ({self.detected_port})")
 
                     if not ready:
                         return False

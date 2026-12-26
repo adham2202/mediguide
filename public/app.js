@@ -60,8 +60,8 @@ const refreshMedsBtn = document.getElementById("refreshMedsBtn");
 const refreshLogsBtn = document.getElementById("refreshLogsBtn");
 const cloudStatusText = document.getElementById("cloudStatusText");
 
-// Live Camera Scanner Elements
-const scanCameraBtn = document.getElementById("scanCameraBtn");
+// Live Pico W Scanner Output Elements (Hardware Trigger Only)
+const picoScannerStatus = document.getElementById("picoScannerStatus");
 const ocrResultContainer = document.getElementById("ocrResultContainer");
 const ocrScannedImg = document.getElementById("ocrScannedImg");
 const ocrStatusBadge = document.getElementById("ocrStatusBadge");
@@ -70,87 +70,40 @@ const ocrMatchedMed = document.getElementById("ocrMatchedMed");
 const ocrArabicVoice = document.getElementById("ocrArabicVoice");
 const ocrTimingInfo = document.getElementById("ocrTimingInfo");
 
-// Trigger Key Elements & State
-const currentKeyBadge = document.getElementById("currentKeyBadge");
-const changeKeyBtn = document.getElementById("changeKeyBtn");
-const anyKeyModeBtn = document.getElementById("anyKeyModeBtn");
-
-let triggerKeyCode = localStorage.getItem("mediguide_trigger_code") || "Space";
-let triggerKeyLabel = localStorage.getItem("mediguide_trigger_label") || "Space";
-let isWaitingForNewKey = false;
-let isScanningCamera = false;
-
-function updateTriggerKeyUI() {
-    if (currentKeyBadge) {
-        currentKeyBadge.textContent = triggerKeyLabel;
-        currentKeyBadge.classList.remove("listening");
-    }
-    if (scanCameraBtn && !isScanningCamera) {
-        scanCameraBtn.textContent = `Capture Camera & Scan (${triggerKeyLabel})`;
-    }
-}
-updateTriggerKeyUI();
-
-if (changeKeyBtn) {
-    changeKeyBtn.addEventListener("click", () => {
-        isWaitingForNewKey = true;
-        currentKeyBadge.textContent = "Press key...";
-        currentKeyBadge.classList.add("listening");
-        changeKeyBtn.blur();
-    });
-}
-
-if (anyKeyModeBtn) {
-    anyKeyModeBtn.addEventListener("click", () => {
-        isWaitingForNewKey = false;
-        triggerKeyCode = "ANY_KEY";
-        triggerKeyLabel = "ANY KEY";
-        localStorage.setItem("mediguide_trigger_code", triggerKeyCode);
-        localStorage.setItem("mediguide_trigger_label", triggerKeyLabel);
-        updateTriggerKeyUI();
-        anyKeyModeBtn.blur();
-    });
-}
-
-window.addEventListener("keydown", (event) => {
-    const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : "";
-    const isTypingInInput =
-        activeTag === "input" || activeTag === "textarea" || activeTag === "select";
-
-    if (isWaitingForNewKey) {
-        event.preventDefault();
-        isWaitingForNewKey = false;
-        triggerKeyCode = event.code || event.key;
-        triggerKeyLabel =
-            event.code === "Space"
-                ? "Space"
-                : event.key.length === 1
-                  ? event.key.toUpperCase()
-                  : event.code;
-        localStorage.setItem("mediguide_trigger_code", triggerKeyCode);
-        localStorage.setItem("mediguide_trigger_label", triggerKeyLabel);
-        updateTriggerKeyUI();
-        return;
-    }
-
-    if (isTypingInInput) return;
-    if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-
-    const matchedKey =
-        triggerKeyCode === "ANY_KEY" ||
-        event.code === triggerKeyCode ||
-        event.key === triggerKeyCode;
-
-    if (matchedKey) {
-        event.preventDefault();
-        triggerCameraCapture();
-    }
-});
-
 /**
  * Registered Medications Table
  */
 let loadedMedications = [];
+
+function renderMedicationsTable(meds) {
+    loadedMedications = meds || [];
+    if (loadedMedications.length === 0) {
+        medicationsTableBody.innerHTML = `
+            <tr>
+                <td colspan="3" class="empty-row">No medications registered</td>
+            </tr>
+        `;
+        return;
+    }
+
+    medicationsTableBody.innerHTML = loadedMedications
+        .map(
+            (med) => `
+            <tr>
+                <td><strong>${escapeHtml(med.name)}</strong></td>
+                <td><span class="time-chip">${escapeHtml(med.scheduled_time)}</span></td>
+                <td>
+                    <div class="action-btn-group">
+                        <button class="btn-secondary" onclick="openEditMedicationModal(${med.id})">Edit</button>
+                        <button class="btn-secondary" onclick="testMedicationReminder(${med.id})">Remind</button>
+                        <button class="btn-danger" onclick="deleteMedication(${med.id})">Delete</button>
+                    </div>
+                </td>
+            </tr>
+        `
+        )
+        .join("");
+}
 
 async function loadMedications() {
     try {
@@ -161,34 +114,7 @@ async function loadMedications() {
             cloudStatusText.textContent = data.mode;
         }
 
-        const meds = data.medications || [];
-        loadedMedications = meds;
-        if (meds.length === 0) {
-            medicationsTableBody.innerHTML = `
-                <tr>
-                    <td colspan="3" class="empty-row">No medications registered</td>
-                </tr>
-            `;
-            return;
-        }
-
-        medicationsTableBody.innerHTML = meds
-            .map(
-                (med) => `
-                <tr>
-                    <td><strong>${escapeHtml(med.name)}</strong></td>
-                    <td><span class="time-chip">${escapeHtml(med.scheduled_time)}</span></td>
-                    <td>
-                        <div class="action-btn-group">
-                            <button class="btn-secondary" onclick="openEditMedicationModal(${med.id})">Edit</button>
-                            <button class="btn-secondary" onclick="testMedicationReminder(${med.id})">Remind</button>
-                            <button class="btn-danger" onclick="deleteMedication(${med.id})">Delete</button>
-                        </div>
-                    </td>
-                </tr>
-            `
-            )
-            .join("");
+        renderMedicationsTable(data.medications || []);
     } catch (err) {
         console.error("Failed to load medications:", err);
         medicationsTableBody.innerHTML = `
@@ -396,7 +322,16 @@ function renderOcrResult(result) {
     }
     ocrExtractedText.textContent = stripArabicScript(result.extracted_text) || "No text detected";
 
-    if (result.matched && result.matched_medication) {
+    if (result.wrong_medication) {
+        const exp = result.expected_medication || {};
+        const scanned = result.matched_medication || {};
+        ocrStatusBadge.textContent = "Wrong Medication for Current Time — Please Scan Again";
+        ocrStatusBadge.className = "ocr-status-banner status-rejected";
+        ocrMatchedMed.innerHTML =
+            `Scanned: <strong>${escapeHtml(stripArabicScript(scanned.name || "Unknown"))}</strong> · ` +
+            `Due Now: <strong>${escapeHtml(stripArabicScript(exp.name || "Scheduled Medication"))}</strong> ` +
+            `<span class="time-chip">${escapeHtml(exp.scheduled_time || "")}</span>`;
+    } else if (result.matched && result.matched_medication) {
         ocrStatusBadge.textContent = "Verified Medication Match";
         ocrStatusBadge.className = "ocr-status-banner status-verified";
         ocrMatchedMed.innerHTML = `<strong>${escapeHtml(stripArabicScript(result.matched_medication.name))}</strong> · <span class="time-chip">${escapeHtml(result.matched_medication.scheduled_time)}</span>`;
@@ -552,96 +487,63 @@ async function parseApiJson(resp) {
 if (snapBrowserCamBtn) {
     snapBrowserCamBtn.addEventListener("click", async () => {
         if (!browserCamVideo || !browserCamMode) return;
-        const mode = browserCamMode;
+        if (!browserCamVideo.videoWidth || !browserCamVideo.videoHeight) {
+            browserCamStatus.textContent = "Camera is still starting — wait 1 second and try again.";
+            browserCamStatus.style.color = "#854d0e";
+            return;
+        }
         const startWall = nowWallClock();
         const tCap = performance.now();
 
         const canvas = document.createElement("canvas");
-        canvas.width = browserCamVideo.videoWidth || 1280;
-        canvas.height = browserCamVideo.videoHeight || 720;
+        canvas.width = browserCamVideo.videoWidth;
+        canvas.height = browserCamVideo.videoHeight;
         const ctx = canvas.getContext("2d");
         ctx.drawImage(browserCamVideo, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
         const capSeconds = Number(((performance.now() - tCap) / 1000).toFixed(3));
 
         snapBrowserCamBtn.disabled = true;
         snapBrowserCamBtn.textContent = "Scanning...";
-        browserCamStatus.textContent =
-            mode === "paper" ? "Extracting prescription & updating database..." : "Scanning medication box...";
+        browserCamStatus.textContent = "Extracting prescription & saving to database...";
         browserCamStatus.style.color = "#0b6b6e";
 
         try {
-            const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
-            if (mode === "paper") {
-                const fd = new FormData();
-                fd.append("file", blob, "camera_prescription.jpg");
-                const serverResp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=true`, {
-                    method: "POST",
-                    body: fd,
-                });
-
-                if (serverResp.ok) {
-                    const serverData = await parseApiJson(serverResp);
-                    closeBrowserCameraModal();
-                    await renderPaperScanResponse(serverData);
-                    return;
-                }
-
-                const { lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
-                const resp = await fetch(`${API_BASE}/schedule-parse-text`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        lines,
-                        image_data_url: dataUrl,
-                        capture_seconds: capSeconds,
-                        ocr_seconds: ocrSeconds,
-                        start_time: startWall,
-                    }),
-                });
-                const data = await parseApiJson(resp);
-                if (!resp.ok) throw new Error(data.detail || "Paper parse failed.");
-                closeBrowserCameraModal();
-                await renderPaperScanResponse(data);
-            } else {
-                // First try local Python EasyOCR + Pico W Speaker (/api/ocr-scan-upload)
-                const fd = new FormData();
-                fd.append("file", blob, "camera_box.jpg");
-                const langQuery = selectedLangs.length ? `?langs=${encodeURIComponent(selectedLangs.join(","))}` : "";
-                const localResp = await fetch(`${API_BASE}/ocr-scan-upload${langQuery}`, {
-                    method: "POST",
-                    body: fd,
-                });
-                if (localResp.ok) {
-                    const localData = await parseApiJson(localResp);
-                    closeBrowserCameraModal();
-                    renderOcrResult(localData);
-                    return;
-                }
-
-                // Cloud fallback (Vercel HTTP 501): run clean English box OCR + /api/ocr-match-text
-                const enhancedDataUrl = preprocessCanvasForBoxOcr(canvas);
-                const { fullText, ocrSeconds } = await runBrowserOcrOnDataUrl(enhancedDataUrl, "box");
-                const resp = await fetch(`${API_BASE}/ocr-match-text`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        extracted_text: fullText,
-                        image_data_url: dataUrl,
-                        capture_seconds: capSeconds,
-                        ocr_seconds: ocrSeconds,
-                        start_time: startWall,
-                        end_time: nowWallClock(),
-                        client_medications: loadedMedications,
-                        languages: selectedLangs,
-                    }),
-                });
-                const data = await parseApiJson(resp);
-                if (!resp.ok) throw new Error(data.detail || "Box verification failed.");
-                closeBrowserCameraModal();
-                renderOcrResult(data);
-                speakAnnouncementsInBrowser(data.announcements);
+            let blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+            if (!blob) {
+                const byteResp = await fetch(dataUrl);
+                blob = await byteResp.blob();
             }
+            const fd = new FormData();
+            fd.append("file", blob, "camera_prescription.jpg");
+            const serverResp = await fetch(`${API_BASE}/schedule-scan-upload?auto_save=true`, {
+                method: "POST",
+                body: fd,
+            });
+
+            if (serverResp.ok) {
+                const serverData = await parseApiJson(serverResp);
+                closeBrowserCameraModal();
+                await renderPaperScanResponse(serverData);
+                return;
+            }
+
+            const { lines, ocrSeconds } = await runBrowserOcrOnDataUrl(dataUrl);
+            const resp = await fetch(`${API_BASE}/schedule-parse-text`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    lines,
+                    image_data_url: dataUrl,
+                    capture_seconds: capSeconds,
+                    ocr_seconds: ocrSeconds,
+                    start_time: startWall,
+                }),
+            });
+            const data = await parseApiJson(resp);
+            if (!resp.ok) throw new Error(data.detail || "Paper parse failed.");
+            closeBrowserCameraModal();
+            await renderPaperScanResponse(data);
         } catch (err) {
             browserCamStatus.textContent = err.message;
             browserCamStatus.style.color = "#991b1b";
@@ -650,36 +552,6 @@ if (snapBrowserCamBtn) {
         }
     });
 }
-
-/**
- * Live Box Camera Scan (Local Python OpenCV+EasyOCR first, Browser Camera fallback on Cloud)
- */
-async function triggerCameraCapture() {
-    if (isScanningCamera) return;
-    isScanningCamera = true;
-    scanCameraBtn.disabled = true;
-    scanCameraBtn.textContent = "Scanning...";
-    scanCameraBtn.blur();
-    try {
-        const langQuery = selectedLangs.length ? `?langs=${encodeURIComponent(selectedLangs.join(","))}` : "";
-        const resp = await fetch(`${API_BASE}/ocr-scan-camera${langQuery}`, { method: "POST" });
-        if (resp.status === 501 || resp.status === 500) {
-            await openBrowserCameraModal("box");
-            return;
-        }
-        const data = await resp.json();
-        if (!resp.ok) throw new Error(data.detail || "Camera scan failed.");
-        renderOcrResult(data);
-    } catch (err) {
-        alert(`Scan Error: ${err.message}`);
-    } finally {
-        isScanningCamera = false;
-        scanCameraBtn.disabled = false;
-        updateTriggerKeyUI();
-    }
-}
-
-scanCameraBtn.addEventListener("click", triggerCameraCapture);
 
 /**
  * Paper / Prescription Scanner -> Automatic Database Fill
@@ -701,7 +573,10 @@ async function renderPaperScanResponse(data) {
     const entries = data.entries || [];
 
     if (!entries.length) {
-        paperScanFeedback.textContent = "No medication text detected — hold paper closer in clear light.";
+        const rawPreview = stripArabicScript(data.extracted_text || "").slice(0, 100);
+        paperScanFeedback.textContent = rawPreview
+            ? `No medication entries parsed (OCR read: "${rawPreview}") — hold paper closer in clear light.`
+            : "No medication text detected — hold paper closer in clear light.";
         paperScanFeedback.style.color = "#991b1b";
         paperScanEntriesList.innerHTML = "";
         return;
@@ -712,11 +587,11 @@ async function renderPaperScanResponse(data) {
         .map((e) => {
             const badge = e.saved
                 ? `<span class="badge badge-ontime">Saved to Database</span>`
-                : `<span class="badge badge-late">Captured</span>`;
+                : `<span class="badge badge-late">Not Saved</span>`;
             return `
                 <div class="paper-entry-card">
                     <div class="paper-entry-row">
-                        <strong>${escapeHtml(stripArabicScript(e.name))}</strong>
+                        <strong>${escapeHtml(stripArabicScript(e.name) || e.name || "")}</strong>
                         <span class="time-chip">${escapeHtml(e.scheduled_time || "09:00")}</span>
                         ${badge}
                     </div>
@@ -724,16 +599,29 @@ async function renderPaperScanResponse(data) {
         })
         .join("");
 
-    // Populate form inputs with latest captured entry & refresh database table
+    // Populate form inputs with latest captured entry & refresh database table immediately
     const latest = entries[0];
     if (latest) {
-        document.getElementById("medName").value = stripArabicScript(latest.name || "");
+        document.getElementById("medName").value = stripArabicScript(latest.name || "") || latest.name || "";
         document.getElementById("medTime").value = latest.scheduled_time || "09:00";
         document.getElementById("medNotes").value = stripArabicScript(latest.notes || "");
     }
 
-    paperScanFeedback.textContent = `Automatically added ${data.saved_count || entries.length} medication(s) to database.`;
-    paperScanFeedback.style.color = "#065f46";
+    const actualSavedCount =
+        typeof data.saved_count === "number"
+            ? data.saved_count
+            : entries.filter((e) => e.saved).length;
+    if (actualSavedCount > 0) {
+        paperScanFeedback.textContent = `Saved ${actualSavedCount} medication(s) to database.`;
+        paperScanFeedback.style.color = "#065f46";
+    } else {
+        paperScanFeedback.textContent = "Detected medication text, but could not save to database.";
+        paperScanFeedback.style.color = "#991b1b";
+    }
+
+    if (Array.isArray(data.medications)) {
+        renderMedicationsTable(data.medications);
+    }
     await loadMedications();
     loadProjectMetrics();
 }
@@ -1134,18 +1022,11 @@ const liveReminderBanner = document.getElementById("liveReminderBanner");
 const reminderHeadline = document.getElementById("reminderHeadline");
 const reminderTimeBadge = document.getElementById("reminderTimeBadge");
 const reminderSpokenBox = document.getElementById("reminderSpokenBox");
-const reminderScanNowBtn = document.getElementById("reminderScanNowBtn");
 const dismissReminderBtn = document.getElementById("dismissReminderBtn");
 
 if (dismissReminderBtn && liveReminderBanner) {
     dismissReminderBtn.addEventListener("click", () => {
         liveReminderBanner.style.display = "none";
-    });
-}
-
-if (reminderScanNowBtn) {
-    reminderScanNowBtn.addEventListener("click", () => {
-        triggerCameraCapture();
     });
 }
 
@@ -1217,12 +1098,14 @@ async function pollPicoHardwareStatus() {
             renderLiveReminder(data.last_reminder);
         }
 
-        if (data.in_progress && !isScanningCamera && scanCameraBtn) {
-            scanCameraBtn.disabled = true;
-            scanCameraBtn.textContent = "Pico W Pushbutton Scanning...";
-        } else if (!data.in_progress && !isScanningCamera && scanCameraBtn) {
-            scanCameraBtn.disabled = false;
-            updateTriggerKeyUI();
+        if (picoScannerStatus) {
+            if (data.in_progress) {
+                picoScannerStatus.textContent = "Pico W Pushbutton Scanning — Capturing camera & verifying medication...";
+                picoScannerStatus.style.color = "#b45309";
+            } else {
+                picoScannerStatus.textContent = "Hardware Trigger Only — Press the Raspberry Pi Pico W button to scan a medication box.";
+                picoScannerStatus.style.color = "#0b6b6e";
+            }
         }
 
         if (lastPicoScanSeq === -1) {

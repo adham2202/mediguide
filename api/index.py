@@ -463,7 +463,12 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
         item["id"] = None
         if not item.get("name"):
             continue
-        if not item.get("scheduled_time"):
+        hm_parsed = lang_mod.parse_hhmm(str(item.get("scheduled_time") or ""))
+        if hm_parsed and 0 <= hm_parsed[0] <= 23 and 0 <= hm_parsed[1] <= 59:
+            item["scheduled_time"] = f"{hm_parsed[0]:02d}:{hm_parsed[1]:02d}"
+            item["time_en"] = lang_mod.en_fmt_time(*hm_parsed)
+            item["time_ar"] = lang_mod.ar_fmt_time(*hm_parsed)
+        else:
             item["scheduled_time"] = "09:00"
             item["time_en"] = "9:00 AM"
             item["time_ar"] = lang_mod.ar_fmt_time(9, 0)
@@ -494,7 +499,7 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
             item["id"] = created.get("id")
             saved_meds.append(created)
             existing_meds.append(created)
-        except ValueError:
+        except Exception:
             item["saved"] = False
 
     return {
@@ -503,6 +508,7 @@ def api_schedule_parse_text(payload: ScheduleParseTextRequest):
         "entries": entries,
         "saved_count": len(saved_meds),
         "saved_medications": saved_meds,
+        "medications": db.get_medications(active_only=True),
         "extracted_text": "\n".join(payload.lines or []),
         "time_window": f"Start: {wall_start} to {wall_end}",
         "image_data_url": payload.image_data_url or "",

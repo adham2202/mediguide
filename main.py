@@ -101,6 +101,31 @@ class MediGuideController:
         # Step 3: Safety-Checked Arabic Voice Announcement & Response Logging
         if recognition["matched"] and recognition["medication"] is not None:
             matched_med = recognition["medication"]
+            import languages as lang_mod
+
+            conflict_med = lang_mod.find_due_medication_conflict(matched_med, meds)
+            if conflict_med is not None:
+                anns = self.speech.build_announcements(
+                    "wrong_medication",
+                    matched_med,
+                    expected_medication=conflict_med,
+                )
+                speech_res = self.speech.speak_announcements(anns)
+                wrong_msg = "\n".join(a["text"] for a in anns)
+                total_latency = round(time.perf_counter() - t_button, 3)
+                return {
+                    "status": "WRONG_MEDICATION_TIME",
+                    "medication": matched_med,
+                    "expected_medication": conflict_med,
+                    "wrong_medication": True,
+                    "ocr_confidence": recognition["confidence"],
+                    "extracted_text": recognition["extracted_text"],
+                    "arabic_announcement": wrong_msg,
+                    "response_classification": config.CLASS_NO_RESPONSE,
+                    "total_response_seconds": total_latency,
+                    "speech_generation_seconds": speech_res["generation_seconds"],
+                }
+
             sched_time = matched_med["scheduled_time"]
 
             # Announce caregiver-registered info ONLY, in every selected language

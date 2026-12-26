@@ -385,7 +385,7 @@ def _tcp_read_line(client) -> str:
     return buf.decode("utf-8", "ignore").strip()
 
 
-def check_incoming_wifi_tcp(tcp_srv, led) -> None:
+def check_incoming_wifi_tcp(tcp_srv, led, wlan=None, udp_sock=None) -> None:
     """
     Single-connection Wi-Fi TCP Audio Server on port 4243:
       Buffers up to 96,000 mono bytes (3.07s) into PCM_RAM BEFORE opening I2S so
@@ -475,6 +475,8 @@ def check_incoming_wifi_tcp(tcp_srv, led) -> None:
         except Exception:
             pass
         led.value(0)
+        if wlan is not None and udp_sock is not None:
+            send_wifi_heartbeat(wlan, udp_sock)
 
 
 def init_wifi_udp():
@@ -708,7 +710,7 @@ def run_pico_firmware() -> None:
     while True:
         try:
             # 1. Check incoming Wi-Fi TCP speaker stream (port 4243) & USB Serial
-            check_incoming_wifi_tcp(tcp_srv, led)
+            check_incoming_wifi_tcp(tcp_srv, led, wlan, udp_sock)
             check_incoming_serial_command(poller, led, wlan)
 
             # 2. Check physical push button (GP15 / GP22 / BOOTSEL)

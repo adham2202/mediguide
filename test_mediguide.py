@@ -203,3 +203,58 @@ def test_real_doctor_prescription_paper_filtering_and_frequencies() -> None:
     assert entries[1]["scheduled_time"] == "21:00"
     assert entries[2]["name"] == "Cataflam 50mg"
     assert entries[2]["scheduled_time"] == "21:00"
+
+
+def test_wrong_medication_detected_when_another_med_is_due() -> None:
+    """
+    When Med A is currently due and user scans Med B (registered for another time),
+    MediGuide must flag a wrong-medication conflict instead of announcing Med B's time.
+    """
+    import languages as lang_mod
+
+    meds = [
+        {"id": 1, "name": "Panadol Advance", "arabic_name": "بانادول", "scheduled_time": "22:00", "active": True},
+        {"id": 2, "name": "Brufen 400mg", "arabic_name": "بروفين", "scheduled_time": "10:00", "active": True},
+    ]
+    at_panadol_time = datetime(2026, 12, 26, 22, 0, 15)
+
+    # Scanning Brufen at 22:00 -> conflict with Panadol!
+    conflict = lang_mod.find_due_medication_conflict(meds[1], meds, reference_dt=at_panadol_time)
+    assert conflict is not None
+    assert conflict["id"] == 1
+
+    ar_msg = lang_mod.build_message("ar", "wrong_medication", meds[1], expected_medication=conflict)
+    en_msg = lang_mod.build_message("en", "wrong_medication", meds[1], expected_medication=conflict)
+    assert "خطأ" in ar_msg or "خاطئ" in ar_msg
+    assert "بانادول" in ar_msg
+    assert "wrong medication" in en_msg.lower() and "Panadol Advance" in en_msg
+
+    # Scanning Panadol at 22:00 -> NO conflict (it's the right medicine!)
+    no_conflict = lang_mod.find_due_medication_conflict(meds[0], meds, reference_dt=at_panadol_time)
+    assert no_conflict is None
+
+    # Scanning Brufen at 15:00 (neither is due) -> NO conflict (normal info scan)
+    at_idle_time = datetime(2026, 12, 26, 15, 0, 0)
+    assert lang_mod.find_due_medication_conflict(meds[1], meds, reference_dt=at_idle_time) is None
+
+
+def test_paper_scan_auto_saves_to_database(tmp_path: Path) -> None:
+    """Verifies scanned prescription lines normalize HH:MM and persist into SQLite."""
+    from prescription_parser import parse_schedule_lines
+
+    db = CloudDatabaseManager(supabase_url="", supabase_key="", local_db_path=tmp_path / "paper.db")
+    entries = parse_schedule_lines(["Panadol Advance 500mg - 08:30 PM", "Concor 5mg 9:05 AM"])
+    assert len(entries) == 2
+
+    for item in entries:
+        created = db.add_medication(
+            name=item["name"],
+            scheduled_time=item["scheduled_time"],
+            arabic_name=item["arabic_name"],
+            notes="Scanned from paper",
+        )
+        assert created["id"] is not None
+
+    saved = db.get_medications(active_only=True)
+    assert len(saved) == 2
+    assert {m["name"] for m in saved} == {"Panadol Advance 500mg", "Concor 5mg"}

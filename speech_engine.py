@@ -136,10 +136,11 @@ class ArabicSpeechEngine:
         kind: str,
         medication: Optional[Dict[str, Any]] = None,
         reference_dt: Optional[datetime] = None,
+        expected_medication: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, str]]:
         """
         Builds one announcement per selected language.
-        kind: "recognized" | "reminder" | "retry"
+        kind: "recognized" | "reminder" | "retry" | "wrong_medication"
         """
         result = []
         for code in self.get_languages():
@@ -148,7 +149,13 @@ class ArabicSpeechEngine:
                 {
                     "lang": code,
                     "label": spec["label"],
-                    "text": lang.build_message(code, kind, medication, reference_dt),
+                    "text": lang.build_message(
+                        code,
+                        kind,
+                        medication,
+                        reference_dt,
+                        expected_medication=expected_medication,
+                    ),
                     "edge_voice": spec["edge_voice"],
                     "gtts": spec["gtts"],
                 }
@@ -401,10 +408,26 @@ class ArabicSpeechEngine:
                 gen = self._generation
                 self._idle.clear()
 
-            # 1. Stream exclusively to Pico W MAX98357A I2S Speaker when connected
-            #    (falls back to Laptop Speaker only if Pico W is unplugged/offline)
+        # 1. Stream exclusively to Pico W MAX98357A I2S Speaker when connected
+            #    (never leak cancelled clips or transient Pico hiccups to the laptop speaker)
+            if self._generation != gen:
+                continue
+
             if getattr(config, "PLAY_VOICE_ON_PICO_SPEAKER_ONLY", True) and self.pico_serial_handler is not None:
-                if self._stream_audio_file_to_pico(path, gen):
+                pico_ok = False
+                for _attempt in range(2):
+                    if self._generation != gen:
+                        break
+                    if self._stream_audio_file_to_pico(path, gen):
+                        pico_ok = True
+                        break
+                    time.sleep(0.35)
+                if pico_ok or self._generation != gen:
+                    continue
+                # If Pico W is detected (Wi-Fi IP or USB port present), do NOT fall back to laptop speaker
+                st = self.pico_serial_handler.get_status()
+                if st.get("wifi_connected") or st.get("usb_connected") or st.get("wifi_ip") or st.get("usb_port"):
+                    print("[Pico Speaker] Pico W is connected; suppressing laptop speaker fallback.")
                     continue
 
             # 2. Play directly from the Laptop Speaker (Windows MCI + winsound fallback)
