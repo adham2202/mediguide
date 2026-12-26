@@ -197,7 +197,21 @@ def _on_pico_button_pressed() -> None:
             f"({last_pico_scan_result.get('button_to_voice_seconds')}s)"
         )
     except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
         print(f"[Pico W Trigger] Error running pipeline: {exc}")
+        pico_scan_seq += 1
+        last_pico_scan_result = {
+            "scan_seq": pico_scan_seq,
+            "status": "ERROR",
+            "matched": False,
+            "extracted_text": f"Error: {exc}",
+            "matched_medication": None,
+            "announcements": [{"lang": "en", "label": "Error", "text": str(exc)}],
+            "trigger_source": trigger_src,
+            "button_to_voice_seconds": round(time.perf_counter() - t_press, 3),
+        }
     finally:
         pico_scan_in_progress = False
 
@@ -265,13 +279,6 @@ def _run_ocr_and_feedback_pipeline(
     # Immediately stop any previous capture's voice so sounds never interfere
     speech_engine.stop_current_playback()
     meds = db.get_medications(active_only=True)
-
-    if not meds:
-        raise HTTPException(
-            status_code=400,
-            detail="No medications are registered in the database yet. Please register at least one medication first.",
-        )
-
     recognition = ocr_engine.recognize_from_image(image_path, meds)
 
     if recognition["matched"] and recognition["medication"] is not None:

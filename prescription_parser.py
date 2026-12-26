@@ -794,7 +794,8 @@ def detect_unregistered_medication(ocr_text: str) -> Optional[Dict[str, str]]:
     if best_brand and best_score >= 84.0:
         # Optionally attach dosage (e.g. "500mg") if printed right next to it
         m_dose = re.search(r"\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml))\b", norm, flags=re.IGNORECASE)
-        full_en = f"{best_brand} {re.sub(r'\\s+', '', m_dose.group(1)).lower()}" if m_dose else best_brand
+        dose_clean = re.sub(r"\s+", "", m_dose.group(1)).lower() if m_dose else ""
+        full_en = f"{best_brand} {dose_clean}".strip() if dose_clean else best_brand
         return {
             "name": full_en,
             "arabic_name": convert_med_en_to_ar(full_en) or best_brand,
@@ -812,7 +813,8 @@ def detect_unregistered_medication(ocr_text: str) -> Optional[Dict[str, str]]:
             ):
                 brand = tok.capitalize()
                 m_dose = re.search(r"\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml))\b", norm, flags=re.IGNORECASE)
-                full_en = f"{brand} {re.sub(r'\\s+', '', m_dose.group(1)).lower()}" if m_dose else brand
+                dose_clean = re.sub(r"\s+", "", m_dose.group(1)).lower() if m_dose else ""
+                full_en = f"{brand} {dose_clean}".strip() if dose_clean else brand
                 return {
                     "name": full_en,
                     "arabic_name": convert_med_en_to_ar(full_en) or brand,
