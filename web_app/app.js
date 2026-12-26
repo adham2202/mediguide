@@ -331,6 +331,11 @@ function renderOcrResult(result) {
             `Scanned: <strong>${escapeHtml(stripArabicScript(scanned.name || "Unknown"))}</strong> · ` +
             `Due Now: <strong>${escapeHtml(stripArabicScript(exp.name || "Scheduled Medication"))}</strong> ` +
             `<span class="time-chip">${escapeHtml(exp.scheduled_time || "")}</span>`;
+    } else if (result.unregistered_medication && result.detected_medication) {
+        const detName = stripArabicScript(result.detected_medication.name || "") || result.detected_medication.name || "Medication";
+        ocrStatusBadge.textContent = "Unregistered Medication — Not in Database";
+        ocrStatusBadge.className = "ocr-status-banner status-rejected";
+        ocrMatchedMed.innerHTML = `<strong>${escapeHtml(detName)}</strong> · Not registered in caregiver schedule`;
     } else if (result.matched && result.matched_medication) {
         ocrStatusBadge.textContent = "Verified Medication Match";
         ocrStatusBadge.className = "ocr-status-banner status-verified";

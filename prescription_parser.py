@@ -738,3 +738,84 @@ def parse_schedule_lines(lines: List[str]) -> List[Dict[str, Any]]:
         _flush_pending()
 
     return entries
+
+
+_PHARMA_CUE_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|iu)|tablets?|capsules?|caplets?|syrup|suspension|drops|cream|gel|ointment|sachets?|effervescent|film[\s\-]*coated|oral|pharma)\b",
+    flags=re.IGNORECASE,
+)
+
+_NON_DRUG_GENERIC_WORDS = {
+    "tablets", "tablet", "capsules", "capsule", "caplets", "syrup", "suspension",
+    "drops", "cream", "gel", "ointment", "sachets", "sachet", "effervescent",
+    "coated", "film", "oral", "pharma", "care", "medical", "medicine", "medication",
+    "extra", "advance", "plus", "forte", "night", "cold", "flu", "sinus", "protect",
+    "relief", "fast", "rapid", "action", "original", "adult", "children", "kids",
+    "pack", "box", "dose", "daily", "only", "keep", "store", "warning", "hello",
+}
+
+
+def detect_unregistered_medication(ocr_text: str) -> Optional[Dict[str, str]]:
+    """
+    Determines whether OCR text extracted from an unmatched camera frame looks
+    like a REAL medication box (not a person, wall, or random text).
+
+    Returns `{"name": ..., "arabic_name": ...}` if a real medication name is
+    confidently detected, or `None` otherwise (so non-medicine frames still
+    trigger the standard retry prompt).
+    """
+    raw = (ocr_text or "").strip()
+    if not raw or len(raw) < 3:
+        return None
+
+    norm = normalize_digits_and_ocr_typos(raw)
+    en_tokens = re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", norm)
+
+    # 1. High-confidence match against known pharmaceutical brand lexicon
+    best_brand: Optional[str] = None
+    best_score: float = 0.0
+    for tok in en_tokens:
+        low = tok.lower()
+        if low in _NON_DRUG_GENERIC_WORDS or low in _EN_STOPWORDS:
+            continue
+        if low in EN_TO_AR_LEXICON and len(low) >= 4:
+            best_brand = low.capitalize()
+            best_score = 100.0
+            break
+        if _rf_fuzz is not None and len(low) >= 5 and low.isalpha():
+            for cand in _KNOWN_BRAND_WORDS:
+                if cand in _NON_DRUG_GENERIC_WORDS or abs(len(cand) - len(low)) > 2:
+                    continue
+                sc = _rf_fuzz.ratio(low, cand)
+                if sc > best_score:
+                    best_score = sc
+                    best_brand = cand.capitalize()
+
+    if best_brand and best_score >= 84.0:
+        # Optionally attach dosage (e.g. "500mg") if printed right next to it
+        m_dose = re.search(r"\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml))\b", norm, flags=re.IGNORECASE)
+        full_en = f"{best_brand} {re.sub(r'\\s+', '', m_dose.group(1)).lower()}" if m_dose else best_brand
+        return {
+            "name": full_en,
+            "arabic_name": convert_med_en_to_ar(full_en) or best_brand,
+        }
+
+    # 2. Unknown brand name ONLY IF accompanied by an explicit pharmaceutical cue (e.g. "500mg", "Tablets")
+    if _PHARMA_CUE_RE.search(norm):
+        for tok in en_tokens:
+            low = tok.lower()
+            if (
+                len(low) >= 4
+                and low.isalpha()
+                and low not in _NON_DRUG_GENERIC_WORDS
+                and low not in _EN_STOPWORDS
+            ):
+                brand = tok.capitalize()
+                m_dose = re.search(r"\b(\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml))\b", norm, flags=re.IGNORECASE)
+                full_en = f"{brand} {re.sub(r'\\s+', '', m_dose.group(1)).lower()}" if m_dose else brand
+                return {
+                    "name": full_en,
+                    "arabic_name": convert_med_en_to_ar(full_en) or brand,
+                }
+
+    return None

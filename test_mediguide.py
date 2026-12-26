@@ -258,3 +258,29 @@ def test_paper_scan_auto_saves_to_database(tmp_path: Path) -> None:
     saved = db.get_medications(active_only=True)
     assert len(saved) == 2
     assert {m["name"] for m in saved} == {"Panadol Advance 500mg", "Concor 5mg"}
+
+
+def test_unregistered_medication_vs_non_medicine_detection() -> None:
+    """
+    Verifies OCR distinguishes a real unregistered medication box from a human/wall/random object.
+    """
+    import languages as lang_mod
+    from prescription_parser import detect_unregistered_medication
+
+    # Real medicine box not in DB -> detected!
+    det = detect_unregistered_medication("Voltaren 50mg Film-Coated Tablets")
+    assert det is not None
+    assert "Voltaren" in det["name"]
+    ar_msg = lang_mod.build_message("ar", "unregistered_medication", det)
+    en_msg = lang_mod.build_message("en", "unregistered_medication", det)
+    assert "غير مسجل" in ar_msg
+    assert "not registered in the database" in en_msg.lower()
+
+    # Unknown drug brand WITH dosage cue -> detected!
+    det_custom = detect_unregistered_medication("Zolamex 250mg Tablets")
+    assert det_custom is not None
+    assert "Zolamex" in det_custom["name"]
+
+    # Non-medicine (human / wall / random text) -> None (triggers standard retry)
+    assert detect_unregistered_medication("") is None
+    assert detect_unregistered_medication("hello world shirt wall") is None

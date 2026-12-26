@@ -412,7 +412,70 @@ def _run_ocr_and_feedback_pipeline(
             "log_record": log_rec,
         }
 
-    # If confidence < 80% -> Safe retry message in every selected language
+    # If confidence < 80% -> check if OCR clearly read an UNREGISTERED medication box
+    # (vs. a human, desk, wall, or unreadable frame)
+    from prescription_parser import detect_unregistered_medication
+
+    unreg_med = detect_unregistered_medication(recognition.get("extracted_text", ""))
+    if unreg_med is not None:
+        announcements = speech_engine.build_announcements("unregistered_medication", unreg_med)
+        speech_res = speech_engine.speak_announcements(announcements, background=True)
+        end_clock = datetime.now().strftime("%H:%M:%S")
+        button_to_voice_sec = round(time.perf_counter() - t_start, 3)
+        time_window_str = f"Start: {start_clock} to {end_clock}"
+        unreg_msg = "\n".join(a["text"] for a in announcements)
+
+        db.log_scan_telemetry(
+            trigger_source=trigger_source,
+            capture_seconds=capture_seconds,
+            ocr_seconds=recognition["ocr_seconds"],
+            speech_seconds=speech_res["generation_seconds"],
+            button_to_voice_seconds=button_to_voice_sec,
+            ocr_confidence=recognition["confidence"],
+            matched=False,
+            matched_medication=f"Unregistered: {unreg_med['name']}",
+            start_time=start_clock,
+            end_time=end_clock,
+        )
+
+        log_rec = db.log_response(
+            medication_id=None,
+            medication_name=f"Unregistered Medication: {unreg_med['name']}",
+            scheduled_time="--:--",
+            classification=config.CLASS_NO_RESPONSE,
+            delay_minutes=None,
+            ocr_confidence=recognition["confidence"],
+        )
+
+        total_sec = round(time.perf_counter() - t_start, 3)
+        return {
+            "status": "UNREGISTERED_MEDICATION",
+            "matched": False,
+            "unregistered_medication": True,
+            "detected_medication": unreg_med,
+            "extracted_text": recognition["extracted_text"],
+            "confidence": recognition["confidence"],
+            "threshold": recognition["threshold"],
+            "matched_medication": None,
+            "all_scores": recognition["all_scores"],
+            "arabic_announcement": unreg_msg,
+            "announcements": [{"lang": a["lang"], "label": a["label"], "text": a["text"]} for a in announcements],
+            "classification": f"Unregistered medication: {unreg_med['name']}",
+            "trigger_source": trigger_source,
+            "start_time": start_clock,
+            "end_time": end_clock,
+            "time_window": time_window_str,
+            "capture_seconds": round(float(capture_seconds), 3),
+            "ocr_seconds": recognition["ocr_seconds"],
+            "speech_seconds": speech_res["generation_seconds"],
+            "button_to_voice_seconds": button_to_voice_sec,
+            "meets_5s_target": button_to_voice_sec <= config.MAX_AUDIO_RESPONSE_SECONDS,
+            "total_seconds": total_sec,
+            "image_data_url": _encode_image_base64(image_path),
+            "log_record": log_rec,
+        }
+
+    # Not a recognizable medicine box (e.g., human, wall, blurry frame) -> Safe retry message
     announcements = speech_engine.build_announcements("retry")
     speech_res = speech_engine.speak_announcements(announcements, background=True)
     end_clock = datetime.now().strftime("%H:%M:%S")

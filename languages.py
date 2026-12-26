@@ -190,6 +190,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"هذا دواء {scanned}، وحان الآن موعد دواء {expected}. "
             f"يرجى مسح علبة الدواء الصحيح مرة أخرى."
         ),
+        "unregistered_medication": lambda n: (
+            f"هذا دواء {n}، لكنه غير مسجل في قاعدة البيانات. "
+            f"إذا كان هذا هو دواءك، يرجى الطلب من المرافق إضافته إلى التطبيق، أو مسح علبة الدواء المسجل مرة أخرى."
+        ),
     },
     "en": {
         "label": "English",
@@ -219,6 +223,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "wrong_medication": lambda scanned, expected: (
             f"Warning, wrong medication. This is {scanned}, but it is now time for {expected}. "
             "Please scan the correct medication box again."
+        ),
+        "unregistered_medication": lambda n: (
+            f"This is {n}, but it is not registered in the database. "
+            "If this is your medication, please ask your caregiver to add it, or scan your registered medication again."
         ),
     },
     "fr": {
@@ -250,6 +258,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"Attention, mauvais médicament. Ceci est {scanned}, mais c'est l'heure de {expected}. "
             "Veuillez scanner le bon médicament à nouveau."
         ),
+        "unregistered_medication": lambda n: (
+            f"Ceci est {n}, mais il n'est pas enregistré dans la base de données. "
+            "Si c'est votre médicament, demandez à votre aidant de l'ajouter, ou scannez à nouveau votre médicament enregistré."
+        ),
     },
     "es": {
         "label": "Spanish",
@@ -279,6 +291,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "wrong_medication": lambda scanned, expected: (
             f"Atención, medicamento incorrecto. Este es {scanned}, pero ahora es la hora de {expected}. "
             "Por favor, escanee el medicamento correcto de nuevo."
+        ),
+        "unregistered_medication": lambda n: (
+            f"Este es {n}, pero no está registrado en la base de datos. "
+            "Si es su medicamento, pídale a su cuidador que lo agregue o escanee de nuevo su medicamento registrado."
         ),
     },
     "de": {
@@ -310,6 +326,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
             f"Achtung, falsches Medikament. Dies ist {scanned}, aber jetzt ist die Zeit für {expected}. "
             "Bitte scannen Sie das richtige Medikament erneut."
         ),
+        "unregistered_medication": lambda n: (
+            f"Dies ist {n}, aber es ist nicht in der Datenbank registriert. "
+            "Wenn dies Ihr Medikament ist, bitten Sie Ihre Pflegeperson, es hinzuzufügen, oder scannen Sie erneut."
+        ),
     },
     "tr": {
         "label": "Turkish",
@@ -338,6 +358,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "wrong_medication": lambda scanned, expected: (
             f"Uyarı, yanlış ilaç. Bu {scanned}, ancak şu an {expected} zamanı. "
             "Lütfen doğru ilacı tekrar tarayın."
+        ),
+        "unregistered_medication": lambda n: (
+            f"Bu {n} ilacıdır, ancak veritabanında kayıtlı değildir. "
+            "Bu sizin ilacınızsa lütfen bakıcınızdan eklemesini isteyin veya kayıtlı ilacınızı tekrar tarayın."
         ),
     },
     "it": {
@@ -368,6 +392,10 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "wrong_medication": lambda scanned, expected: (
             f"Attenzione, farmaco sbagliato. Questo è {scanned}, ma ora è l'orario di {expected}. "
             "Per favore, scansiona di nuovo il farmaco corretto."
+        ),
+        "unregistered_medication": lambda n: (
+            f"Questo è {n}, ma non è registrato nel database. "
+            "Se è il tuo farmaco, chiedi al caregiver di aggiungerlo oppure scansiona di nuovo il farmaco registrato."
         ),
     },
 }
@@ -476,6 +504,9 @@ def build_message(
         if spec["use_arabic_name"] and exp_med.get("arabic_name"):
             exp_name = exp_med["arabic_name"]
         return spec["wrong_medication"](name, exp_name)
+
+    if kind == "unregistered_medication":
+        return spec["unregistered_medication"](name)
 
     sched = str(medication.get("scheduled_time", ""))
     hm = parse_hhmm(sched)

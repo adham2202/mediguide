@@ -174,6 +174,28 @@ class MediGuideController:
             }
 
         # Step 4: Identification Failed or Uncertain (< 80% threshold)
+        # First check if OCR clearly read an unregistered medication box (not a human/wall)
+        from prescription_parser import detect_unregistered_medication
+
+        unreg_med = detect_unregistered_medication(recognition.get("extracted_text", ""))
+        if unreg_med is not None:
+            anns = self.speech.build_announcements("unregistered_medication", unreg_med)
+            speech_res = self.speech.speak_announcements(anns)
+            unreg_msg = "\n".join(a["text"] for a in anns)
+            total_latency = round(time.perf_counter() - t_button, 3)
+            return {
+                "status": "UNREGISTERED_MEDICATION",
+                "medication": None,
+                "detected_medication": unreg_med,
+                "unregistered_medication": True,
+                "ocr_confidence": recognition["confidence"],
+                "extracted_text": recognition["extracted_text"],
+                "arabic_announcement": unreg_msg,
+                "response_classification": None,
+                "total_response_seconds": total_latency,
+                "speech_generation_seconds": speech_res["generation_seconds"],
+            }
+
         # SAFETY RULE: Never announce an unverified medication. Ask user to retry.
         anns = self.speech.build_announcements("retry")
         speech_res = self.speech.speak_announcements(anns)
