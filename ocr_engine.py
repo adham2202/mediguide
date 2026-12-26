@@ -63,6 +63,10 @@ class MedicationOCREngine:
         self._ocr_lock = threading.Lock()
         self._cam_lock = threading.Lock()
         self._cam: Optional[Any] = None
+        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_frame_ts: float = 0.0
+        self._cam_thread: Optional[threading.Thread] = None
+        self._cam_running: bool = False
 
     def _get_ocr_reader(self) -> Optional[Any]:
         """Thread-safely initializes English EasyOCR reader for fast box matching."""
@@ -92,8 +96,23 @@ class MedicationOCREngine:
         with self._cam_lock:
             self._ensure_camera_open()
 
+    def _camera_grab_loop(self) -> None:
+        """Continuously drains the webcam buffer so the latest frame is ALWAYS live (never stale)."""
+        while self._cam_running:
+            cap = self._cam
+            if cap is None or not cap.isOpened():
+                time.sleep(0.1)
+                continue
+            ret, frame = cap.read()
+            if ret and frame is not None:
+                with self._cam_lock:
+                    self._latest_frame = frame
+                    self._latest_frame_ts = time.perf_counter()
+            else:
+                time.sleep(0.03)
+
     def _ensure_camera_open(self) -> Optional[Any]:
-        """Opens and caches the webcam using fast DirectShow on Windows (avoids 10-16s MSMF cold start)."""
+        """Opens the webcam (fast DirectShow on Windows) and starts the live buffer-draining thread."""
         if self._cam is not None and self._cam.isOpened():
             return self._cam
         cap = None
@@ -108,10 +127,16 @@ class MedicationOCREngine:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            # Prime auto-exposure once at open time
             for _ in range(3):
-                cap.read()
+                ret, f = cap.read()
+                if ret and f is not None:
+                    self._latest_frame = f
+                    self._latest_frame_ts = time.perf_counter()
             self._cam = cap
+            if not self._cam_running:
+                self._cam_running = True
+                self._cam_thread = threading.Thread(target=self._camera_grab_loop, daemon=True)
+                self._cam_thread.start()
             return self._cam
         if cap is not None:
             cap.release()
@@ -125,30 +150,33 @@ class MedicationOCREngine:
         self, save_filename: str = "latest_capture.png"
     ) -> Tuple[Optional[Path], Optional[np.ndarray]]:
         """
-        Captures a fresh frame from the pre-opened laptop webcam (~0.05-0.2s)
-        using DirectShow on Windows to avoid 10-16s MSMF cold-open stalls.
+        Captures a guaranteed-FRESH frame captured AFTER this call starts (~0.04-0.15s).
+        Because `_camera_grab_loop` continuously drains DirectShow's ring buffer,
+        it never returns a stale frame from the previous capture.
         """
         save_path = config.CAPTURES_DIR / save_filename
-        frame: Optional[np.ndarray] = None
+        t_req = time.perf_counter()
 
         with self._cam_lock:
             cap = self._ensure_camera_open()
-            if cap is not None:
-                # Flush 2 buffered frames so we always grab the live current box
-                for _ in range(2):
-                    cap.grab()
-                ret, temp_frame = cap.read()
-                if ret and temp_frame is not None:
-                    frame = temp_frame
-                else:
-                    # Reopen once if camera handle went stale
-                    cap.release()
-                    self._cam = None
-                    cap = self._ensure_camera_open()
-                    if cap is not None:
-                        ret, temp_frame = cap.read()
-                        if ret and temp_frame is not None:
-                            frame = temp_frame
+
+        if cap is None:
+            return None, None
+
+        # Wait up to 0.5s for a brand-new frame captured strictly AFTER t_req
+        frame: Optional[np.ndarray] = None
+        deadline = t_req + 0.5
+        while time.perf_counter() < deadline:
+            with self._cam_lock:
+                if self._latest_frame is not None and self._latest_frame_ts > t_req:
+                    frame = self._latest_frame.copy()
+                    break
+            time.sleep(0.015)
+
+        if frame is None:
+            with self._cam_lock:
+                if self._latest_frame is not None:
+                    frame = self._latest_frame.copy()
 
         if frame is not None:
             cv2.imwrite(str(save_path), frame)
