@@ -225,7 +225,13 @@ class ArabicSpeechEngine:
 
         if HAS_EDGE_TTS and time.monotonic() >= self._edge_backoff_until:
             try:
-                asyncio.run(edge_tts.Communicate(text=text, voice=voice).save(str(mp3_path)))
+                async def _edge_save() -> None:
+                    await asyncio.wait_for(
+                        edge_tts.Communicate(text=text, voice=voice).save(str(mp3_path)),
+                        timeout=2.2,
+                    )
+
+                asyncio.run(_edge_save())
                 if mp3_path.exists() and mp3_path.stat().st_size > 256:
                     return mp3_path
             except Exception:
@@ -414,14 +420,7 @@ class ArabicSpeechEngine:
                 continue
 
             if getattr(config, "PLAY_VOICE_ON_PICO_SPEAKER_ONLY", True) and self.pico_serial_handler is not None:
-                pico_ok = False
-                for _attempt in range(2):
-                    if self._generation != gen:
-                        break
-                    if self._stream_audio_file_to_pico(path, gen):
-                        pico_ok = True
-                        break
-                    time.sleep(0.35)
+                pico_ok = self._stream_audio_file_to_pico(path, gen)
                 if pico_ok or self._generation != gen:
                     continue
                 # If Pico W is detected (Wi-Fi IP or USB port present), do NOT fall back to laptop speaker

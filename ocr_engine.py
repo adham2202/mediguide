@@ -22,6 +22,7 @@ AI & Safety Requirements Enforced:
 ================================================================================
 """
 
+import os
 import re
 import threading
 import time
@@ -60,6 +61,8 @@ class MedicationOCREngine:
         self._reader: Optional[Any] = None
         self._bilingual_reader: Optional[Any] = None
         self._ocr_lock = threading.Lock()
+        self._cam_lock = threading.Lock()
+        self._cam: Optional[Any] = None
 
     def _get_ocr_reader(self) -> Optional[Any]:
         """Thread-safely initializes English EasyOCR reader for fast box matching."""
@@ -78,16 +81,42 @@ class MedicationOCREngine:
         return self._bilingual_reader
 
     def warmup(self) -> None:
-        """Pre-loads EasyOCR English & Bilingual (Arabic+English) weights into RAM at startup."""
+        """Pre-loads English EasyOCR weights and pre-opens the webcam for <1s response."""
         with self._ocr_lock:
             dummy = np.full((64, 180), 255, dtype=np.uint8)
             cv2.putText(dummy, "PANADOL", (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.9, 10, 2)
             reader = self._get_ocr_reader()
             if reader is not None:
                 reader.readtext(dummy, detail=0)
-            bi_reader = self._get_bilingual_reader()
-            if bi_reader is not None:
-                bi_reader.readtext(dummy, detail=0)
+        # Pre-open webcam (DirectShow on Windows) so first button press has ~0.05s capture
+        with self._cam_lock:
+            self._ensure_camera_open()
+
+    def _ensure_camera_open(self) -> Optional[Any]:
+        """Opens and caches the webcam using fast DirectShow on Windows (avoids 10-16s MSMF cold start)."""
+        if self._cam is not None and self._cam.isOpened():
+            return self._cam
+        cap = None
+        if os.name == "nt":
+            cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
+            if not cap.isOpened():
+                cap.release()
+                cap = cv2.VideoCapture(self.camera_index)
+        else:
+            cap = cv2.VideoCapture(self.camera_index)
+        if cap is not None and cap.isOpened():
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            # Prime auto-exposure once at open time
+            for _ in range(3):
+                cap.read()
+            self._cam = cap
+            return self._cam
+        if cap is not None:
+            cap.release()
+        self._cam = None
+        return None
 
     # --------------------------------------------------------------------------
     # 1. Camera Capture & OpenCV Preprocessing
@@ -96,21 +125,30 @@ class MedicationOCREngine:
         self, save_filename: str = "latest_capture.png"
     ) -> Tuple[Optional[Path], Optional[np.ndarray]]:
         """
-        Captures a single frame from the laptop webcam (`CAMERA_INDEX`).
-        If no physical webcam is attached or accessible, generates a realistic
-        test medication box frame so the prototype pipeline can still be verified.
+        Captures a fresh frame from the pre-opened laptop webcam (~0.05-0.2s)
+        using DirectShow on Windows to avoid 10-16s MSMF cold-open stalls.
         """
         save_path = config.CAPTURES_DIR / save_filename
-        cap = cv2.VideoCapture(self.camera_index)
         frame: Optional[np.ndarray] = None
 
-        if cap.isOpened():
-            # Warm up camera auto-exposure with a few frames
-            for _ in range(4):
+        with self._cam_lock:
+            cap = self._ensure_camera_open()
+            if cap is not None:
+                # Flush 2 buffered frames so we always grab the live current box
+                for _ in range(2):
+                    cap.grab()
                 ret, temp_frame = cap.read()
                 if ret and temp_frame is not None:
                     frame = temp_frame
-            cap.release()
+                else:
+                    # Reopen once if camera handle went stale
+                    cap.release()
+                    self._cam = None
+                    cap = self._ensure_camera_open()
+                    if cap is not None:
+                        ret, temp_frame = cap.read()
+                        if ret and temp_frame is not None:
+                            frame = temp_frame
 
         if frame is not None:
             cv2.imwrite(str(save_path), frame)
@@ -123,24 +161,23 @@ class MedicationOCREngine:
         """
         Applies OpenCV preprocessing to enhance text legibility on medication boxes:
         1. Convert BGR to Grayscale
-        2. Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)
-        3. Gentle bilateral filter to remove sensor noise while keeping sharp edges
+        2. Resize to <=640px wide for fast <=2s CPU EasyOCR
+        3. Apply CLAHE (Contrast Limited Adaptive Histogram Equalization)
         """
         if len(image.shape) == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
             gray = image.copy()
 
-        # Resize oversized webcam frames (>960px wide) proportionally for fast <=5s CPU OCR
+        # Resize oversized webcam frames (>640px wide) proportionally for fast CPU OCR
         h, w = gray.shape[:2]
-        if w > 960:
-            scale = 960.0 / float(w)
-            gray = cv2.resize(gray, (960, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        if w > 640:
+            scale = 640.0 / float(w)
+            gray = cv2.resize(gray, (640, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
 
         clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
         enhanced = clahe.apply(gray)
-        denoised = cv2.bilateralFilter(enhanced, d=5, sigmaColor=40, sigmaSpace=40)
-        return denoised
+        return enhanced
 
     @staticmethod
     def generate_synthetic_box_image(
@@ -217,7 +254,9 @@ class MedicationOCREngine:
         with self._ocr_lock:
             reader = self._get_ocr_reader()
             if reader is not None:
-                results = reader.readtext(processed, detail=1)
+                results = reader.readtext(
+                    processed, detail=1, canvas_size=640, mag_ratio=1.0, paragraph=False
+                )
                 tokens: List[str] = []
                 for _bbox, text, conf in results:
                     if conf >= 0.20 and text.strip():

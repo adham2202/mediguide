@@ -332,12 +332,14 @@ class PicoSerialHandler:
             pcm_bytes = pcm_bytes[:-1]
         expected_chk = sum(pcm_bytes) & 0xFFFFFFFF
         dur_sec = (len(pcm_bytes) / (sample_rate * 2)) * max(repeats, 1)
-        io_timeout = max(18.0, dur_sec + 15.0)
+        io_timeout = max(14.0, dur_sec + 10.0)
+        usb_ready = bool(self.serial_conn and self.serial_conn.is_open)
 
-        for attempt in range(3):
+        for attempt in range(2):
             try:
+                # Local LAN/hotspot TCP connect takes <50ms; 1.2s avoids 15s dead stalls
                 with socket.create_connection(
-                    (self.pico_wifi_ip, self.pico_tcp_port), timeout=5.0
+                    (self.pico_wifi_ip, self.pico_tcp_port), timeout=1.2
                 ) as sock:
                     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     sock.settimeout(io_timeout)
@@ -381,9 +383,15 @@ class PicoSerialHandler:
                         self.last_wifi_heartbeat = time.time()
                         return True
             except Exception as exc:
-                if attempt < 2:
-                    time.sleep(0.45)
+                # If USB is already connected and Wi-Fi timed out, fail over to USB immediately
+                if usb_ready:
+                    print(f"[Pico W Wi-Fi Speaker] Fast failover to USB ({exc})")
+                    self.last_wifi_heartbeat = None
+                    return False
+                if attempt == 0:
+                    time.sleep(0.25)
                     continue
+                self.last_wifi_heartbeat = None
                 print(f"[Pico W Wi-Fi Speaker] Stream warning: {exc}")
         return False
 
@@ -401,12 +409,18 @@ class PicoSerialHandler:
         """
         if not pcm_bytes:
             return False
-        # Always try Wi-Fi TCP first whenever a Pico W IP has been discovered
-        # (long audio clips pause UDP heartbeats while playing, so don't skip Wi-Fi on a stale timer)
-        if self.pico_wifi_ip:
+        # Prefer Wi-Fi TCP when a fresh heartbeat was seen (< 45s); if USB is connected and
+        # Wi-Fi is stale/dead, go straight to USB with zero delay.
+        wifi_alive = bool(
+            self.pico_wifi_ip
+            and self.last_wifi_heartbeat is not None
+            and (time.time() - self.last_wifi_heartbeat) < 45.0
+        )
+        usb_open = bool(self.serial_conn and self.serial_conn.is_open)
+        if wifi_alive or (self.pico_wifi_ip and not usb_open):
             if self.stream_pcm_to_pico_wifi(pcm_bytes, sample_rate=sample_rate, repeats=repeats):
                 return True
-        if self.serial_conn is None or not self.serial_conn.is_open:
+        if not usb_open:
             if not self.connect():
                 return False
 
